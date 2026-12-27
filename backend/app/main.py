@@ -14,6 +14,7 @@ from uuid import uuid4
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from PIL import Image, ImageOps, ImageStat, UnidentifiedImageError
+from starlette.concurrency import run_in_threadpool
 
 from .expiry_tampering import analyze_expiry_tampering, load_verified_reference
 from .label_fields import extract_label_fields
@@ -479,27 +480,14 @@ def list_rules() -> dict[str, object]:
     }
 
 
-@app.post("/api/v1/scans/analyze")
-async def analyze_scan(
-    image: UploadFile = File(...),
-    panel: str = Form(...),
-    product_category: str = Form(...),
-    product_reference_id: Optional[str] = Form(default=None),
+def _process_scan_sync(
+    content: bytes,
+    filename: str | None,
+    content_type: str | None,
+    panel: str,
+    product_category: str,
+    product_reference_id: str | None,
 ) -> dict[str, object]:
-    if image.content_type not in ALLOWED_IMAGE_TYPES:
-        raise HTTPException(
-            status_code=415,
-            detail="Upload a JPEG, PNG, or WebP package image.",
-        )
-
-    content = await image.read(MAX_UPLOAD_BYTES + 1)
-    if len(content) > MAX_UPLOAD_BYTES:
-        raise HTTPException(status_code=413, detail="Image must be 12 MB or smaller.")
-    if not content:
-        raise HTTPException(status_code=400, detail="The uploaded image is empty.")
-    if product_reference_id is not None and len(product_reference_id.strip()) > 120:
-        raise HTTPException(status_code=400, detail="Product reference ID must be 120 characters or fewer.")
-
     try:
         opened = Image.open(BytesIO(content))
         image_data = ImageOps.exif_transpose(opened).convert("RGB")
@@ -672,8 +660,8 @@ async def analyze_scan(
         "panel": panel,
         "product_category": product_category,
         "image": {
-            "filename": image.filename or "package-image",
-            "content_type": image.content_type,
+            "filename": filename or "package-image",
+            "content_type": content_type,
             "bytes": len(content),
         },
         "status": overall_status,
@@ -701,3 +689,35 @@ async def analyze_scan(
         "source_references": load_source_references(),
         "source_manifest": str(MANIFEST_PATH.relative_to(PROJECT_ROOT)),
     }
+
+
+@app.post("/api/v1/scans/analyze")
+async def analyze_scan(
+    image: UploadFile = File(...),
+    panel: str = Form(...),
+    product_category: str = Form(...),
+    product_reference_id: Optional[str] = Form(default=None),
+) -> dict[str, object]:
+    if image.content_type not in ALLOWED_IMAGE_TYPES:
+        raise HTTPException(
+            status_code=415,
+            detail="Upload a JPEG, PNG, or WebP package image.",
+        )
+
+    content = await image.read(MAX_UPLOAD_BYTES + 1)
+    if len(content) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Image must be 12 MB or smaller.")
+    if not content:
+        raise HTTPException(status_code=400, detail="The uploaded image is empty.")
+    if product_reference_id is not None and len(product_reference_id.strip()) > 120:
+        raise HTTPException(status_code=400, detail="Product reference ID must be 120 characters or fewer.")
+
+    return await run_in_threadpool(
+        _process_scan_sync,
+        content,
+        image.filename,
+        image.content_type,
+        panel,
+        product_category,
+        product_reference_id,
+    )

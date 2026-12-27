@@ -584,8 +584,9 @@ def _localized_date_candidate(
                         "-c tessedit_char_whitelist=0123456789/.-"
                     ),
                     output_type=pytesseract.Output.DICT,
+                    timeout=6,
                 )
-            except (pytesseract.TesseractNotFoundError, pytesseract.TesseractError, OSError):
+            except (pytesseract.TesseractNotFoundError, pytesseract.TesseractError, RuntimeError, OSError):
                 return None
             candidate = _candidate_from_lines(data)
             if candidate is None:
@@ -711,8 +712,9 @@ def _crop_expiry_label_from_ocr_data(
                 enlarged_crop,
                 config="--oem 3 --psm 6",
                 output_type=pytesseract.Output.DICT,
+                timeout=6,
             )
-        except (pytesseract.TesseractNotFoundError, pytesseract.TesseractError, OSError):
+        except (pytesseract.TesseractNotFoundError, pytesseract.TesseractError, RuntimeError, OSError):
             return None
         candidate = _candidate_from_lines(local_data)
         if candidate is None or candidate["context"] != "expiry_labelled":
@@ -752,8 +754,9 @@ def _localized_expiry_label_date_candidate(
                 enhanced,
                 config="--oem 3 --psm 6",
                 output_type=pytesseract.Output.DICT,
+                timeout=6,
             )
-        except (pytesseract.TesseractNotFoundError, pytesseract.TesseractError, OSError):
+        except (pytesseract.TesseractNotFoundError, pytesseract.TesseractError, RuntimeError, OSError):
             return None
 
         for line in _ocr_lines(data):
@@ -797,8 +800,9 @@ def _localized_expiry_label_date_candidate(
                     enlarged_crop,
                     config="--oem 3 --psm 6",
                     output_type=pytesseract.Output.DICT,
+                    timeout=6,
                 )
-            except (pytesseract.TesseractNotFoundError, pytesseract.TesseractError, OSError):
+            except (pytesseract.TesseractNotFoundError, pytesseract.TesseractError, RuntimeError, OSError):
                 return None
             candidate = _candidate_from_lines(local_data)
             if candidate is None or candidate["context"] != "expiry_labelled":
@@ -845,8 +849,9 @@ def _parse_character_boxes(
             raw_boxes = pytesseract.image_to_boxes(
                 oriented_crop,
                 config="--psm 7 -c tessedit_char_whitelist=0123456789./-",
+                timeout=6,
             )
-        except (pytesseract.TesseractNotFoundError, pytesseract.TesseractError, OSError):
+        except (pytesseract.TesseractNotFoundError, pytesseract.TesseractError, RuntimeError, OSError):
             return []
         parsed: list[dict[str, Any]] = []
         for line in raw_boxes.splitlines():

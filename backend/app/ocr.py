@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import math
 import os
 import re
+import time
 from typing import Any
 
 import cv2
@@ -236,7 +237,10 @@ def recognize_label(image: Image.Image) -> OCRResult:
     best: tuple[float, str, dict[str, list[Any]]] | None = None
     tesseract_errors: list[str] = []
     last_rotation = 0
+    deadline = time.monotonic() + 18.0
     for variant, scale, config, rotation in _ocr_variants(image):
+        if time.monotonic() >= deadline and best is not None:
+            break
         if rotation != last_rotation and best is not None:
             best_words, best_conf = _word_stats(best[2])
             if best_words >= 5 and best_conf >= 55.0:
@@ -247,6 +251,7 @@ def recognize_label(image: Image.Image) -> OCRResult:
                 variant,
                 config=config,
                 output_type=pytesseract.Output.DICT,
+                timeout=8,
             )
         except (pytesseract.TesseractNotFoundError, OSError):
             return OCRResult(
@@ -257,7 +262,7 @@ def recognize_label(image: Image.Image) -> OCRResult:
                 "unavailable",
                 None,
             )
-        except pytesseract.TesseractError as error:
+        except (pytesseract.TesseractError, RuntimeError) as error:
             tesseract_errors.append(str(error))
             continue
 
