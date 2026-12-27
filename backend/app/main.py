@@ -499,9 +499,9 @@ def _process_scan_sync(
     quality_issues: list[str] = []
     if max(width, height) < 720:
         quality_issues.append("Capture a closer image so label text is larger.")
-    if brightness < 45:
+    if brightness < 30:
         quality_issues.append("Retake the panel with more light.")
-    elif brightness > 235:
+    elif brightness > 246:
         quality_issues.append("Reduce glare or direct reflection.")
 
     ocr_result = recognize_label(image_data)
