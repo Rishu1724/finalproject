@@ -39,7 +39,7 @@ interface AnalysisResult {
 
 interface ScanRow {
   id: string;
-  panel: string;
+  current_panel: string;
   status: ScanStage;
   image_path: string;
   created_at: string;
@@ -246,7 +246,7 @@ export function subscribeToUserScans(
   async function loadScans(userId: string) {
     const { data, error } = await client
       .from("scans")
-      .select("id,panel,status,image_path,created_at")
+      .select("id,current_panel,status,image_path,created_at")
       .eq("owner_uid", userId)
       .order("created_at", { ascending: false });
     if (error) throw new Error(`Could not load scans: ${error.message}`);
@@ -258,7 +258,7 @@ export function subscribeToUserScans(
       if (signedUrlError) throw new Error(`Could not load a scan image: ${signedUrlError.message}`);
       return {
         id: scan.id,
-        panel: scan.panel,
+        panel: scan.current_panel,
         status: scan.status,
         imageUrl: signedImage.signedUrl,
         createdAt: scan.created_at,
