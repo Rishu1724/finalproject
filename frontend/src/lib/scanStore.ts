@@ -4,6 +4,20 @@ import { isSupabaseConfigured, supabase } from "./supabase";
 const STORAGE_BUCKET = "scan-images";
 const SIGNED_URL_TTL_SECONDS = 60 * 60;
 
+function createScanId(): string {
+  const webCrypto = globalThis.crypto;
+  if (!webCrypto?.getRandomValues) {
+    throw new Error("This browser cannot securely generate a scan ID. Please use an up-to-date browser.");
+  }
+  if (typeof webCrypto.randomUUID === "function") return webCrypto.randomUUID();
+
+  const bytes = webCrypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
 export type ScanStage =
   | "captured"
   | "quality_check"
@@ -12,6 +26,34 @@ export type ScanStage =
   | "action_needed";
 
 export type AnalysisStatus = "passed" | "flagged" | "needs_human_review";
+
+export type ProductAssessmentStatus =
+  | "expired"
+  | "possible_tampering"
+  | "passed"
+  | "needs_human_review";
+
+export interface ProductAssessment {
+  readonly status: ProductAssessmentStatus;
+  readonly label: string;
+  readonly explanation: string;
+}
+
+export interface ScanHistorySummary {
+  readonly priorScanCount: number;
+  readonly expiredCount: number;
+  readonly possibleTamperingCount: number;
+  readonly passedCount: number;
+  readonly humanReviewCount: number;
+  readonly similarOutcomeCount: number;
+  readonly scope: string;
+  readonly asOf: string;
+}
+
+export interface ScanHistoryLookup {
+  readonly summary?: Omit<ScanHistorySummary, "similarOutcomeCount">;
+  readonly unavailableReason?: string;
+}
 
 export interface AnalysisFinding {
   readonly kind: string;
@@ -138,6 +180,9 @@ export interface AnalysisResult {
   readonly image: { readonly filename: string; readonly content_type: string; readonly bytes: number };
   readonly status: AnalysisStatus;
   readonly review_required: boolean;
+  readonly product_assessment?: ProductAssessment;
+  readonly scan_history_summary?: ScanHistorySummary;
+  readonly scan_history_error?: string;
   readonly quality: {
     readonly width: number;
     readonly height: number;
@@ -204,7 +249,16 @@ export interface SharedReport {
   readonly reviewDecision: HumanReviewDecision | null;
   readonly reviewNotes: string;
   readonly displayName: string;
+  readonly imageUrl?: string;
+  readonly imageError?: string;
   readonly createdAt?: string;
+}
+
+export interface ScanPairing {
+  readonly pairingId: string;
+  readonly code: string;
+  readonly expiresAt: string | null;
+  readonly phoneConnected: boolean;
 }
 
 interface ScanRow {
@@ -242,6 +296,23 @@ interface SharedReportRow {
   review_notes: string;
   display_name: string;
   created_at: string;
+  pairing_id?: string | null;
+  image_path?: string | null;
+}
+
+interface ScanPairingRow {
+  pairing_id: string;
+  pairing_code?: string;
+  expires_at: string | null;
+  phone_connected?: boolean;
+}
+
+interface ScanHistoryRow {
+  total_scans: number | string;
+  expired_scans: number | string;
+  possible_tampering_scans: number | string;
+  passed_scans: number | string;
+  human_review_scans: number | string;
 }
 
 function requireSupabase(): SupabaseClient {
@@ -262,6 +333,124 @@ async function ensureAnonymousUser(client: SupabaseClient) {
   if (error) throw new Error(`Could not start an anonymous Supabase session: ${error.message}`);
   if (!data.user) throw new Error("Supabase did not return an authenticated user.");
   return data.user.id;
+}
+
+export function getProductAssessment(analysis: AnalysisResult): ProductAssessment {
+  if (analysis.product_assessment) return analysis.product_assessment;
+  const expiryStatus = analysis.expiry_tampering?.expiry_assessment?.status;
+  if (expiryStatus === "appears_expired") {
+    const printStatus = analysis.expiry_tampering?.visual_assessment;
+    const possiblePrintIssue =
+      printStatus === "low_suspicion"
+      || printStatus === "medium_suspicion"
+      || printStatus === "high_suspicion";
+    return {
+      status: "expired",
+      label: "Appears expired — confirm the printed date",
+      explanation: [
+        analysis.expiry_tampering?.expiry_assessment?.explanation
+          ?? "The printed date appears to be before today's date; confirm it on the package.",
+        possiblePrintIssue
+          ? "The date region also has possible print inconsistencies; this is not proof of alteration and needs human review."
+          : "",
+      ].filter(Boolean).join(" "),
+    };
+  }
+  const printStatus = analysis.expiry_tampering?.visual_assessment;
+  if (printStatus === "low_suspicion" || printStatus === "medium_suspicion" || printStatus === "high_suspicion") {
+    return {
+      status: "possible_tampering",
+      label: "Possible expiry-date tampering — human review required",
+      explanation: analysis.expiry_tampering?.reasons.join(" ")
+        || "Visual print differences need human verification against the original package.",
+    };
+  }
+  if (analysis.status === "passed" && !analysis.review_required) {
+    return {
+      status: "passed",
+      label: "Approved checks passed",
+      explanation: "Applicable approved rule checks passed. This is not product authentication.",
+    };
+  }
+  if (analysis.status === "flagged") {
+    return {
+      status: "needs_human_review",
+      label: "Potential issue detected — human review required",
+      explanation: analysis.findings
+        .filter((finding) => finding.status === "flagged")
+        .map((finding) => finding.explanation)
+        .join(" ")
+        || "A potential rule discrepancy needs a human to verify it against the package.",
+    };
+  }
+  return {
+    status: "needs_human_review",
+    label: "Unable to verify automatically — human review required",
+    explanation: "OCR, image quality, expiry-date context, or approved-rule coverage is insufficient for a reliable result.",
+  };
+}
+
+export async function getScanHistorySummary(): Promise<ScanHistoryLookup> {
+  const client = requireSupabase();
+  await ensureAnonymousUser(client);
+  const { data, error } = await client.rpc("get_scan_history_summary");
+  if (error) {
+    return {
+      unavailableReason:
+        `Could not count previous scans: ${error.message}. Apply the current supabase/schema.sql to enable historical case counts.`,
+    };
+  }
+  const counts = (data as ScanHistoryRow[] | null)?.[0];
+  if (!counts) {
+    return { unavailableReason: "The scan-history service returned no count data." };
+  }
+  const numericCounts = [
+    counts.total_scans,
+    counts.expired_scans,
+    counts.possible_tampering_scans,
+    counts.passed_scans,
+    counts.human_review_scans,
+  ].map(Number);
+  if (numericCounts.some((count) => !Number.isSafeInteger(count) || count < 0)) {
+    return { unavailableReason: "The scan-history service returned invalid count data." };
+  }
+  return {
+    summary: {
+      priorScanCount: numericCounts[0],
+      expiredCount: numericCounts[1],
+      possibleTamperingCount: numericCounts[2],
+      passedCount: numericCounts[3],
+      humanReviewCount: numericCounts[4],
+      scope: "Previously analyzed scans saved under this Supabase account",
+      asOf: new Date().toISOString(),
+    },
+  };
+}
+
+export function addScanHistorySummary(
+  analysis: AnalysisResult,
+  lookup: ScanHistoryLookup,
+): AnalysisResult {
+  const assessment = getProductAssessment(analysis);
+  if (!lookup.summary) {
+    return {
+      ...analysis,
+      product_assessment: assessment,
+      scan_history_error: lookup.unavailableReason ?? "Previous case counts are unavailable.",
+    };
+  }
+  const history = lookup.summary;
+  const similarOutcomeCount = {
+    expired: history.expiredCount,
+    possible_tampering: history.possibleTamperingCount,
+    passed: history.passedCount,
+    needs_human_review: history.humanReviewCount,
+  }[assessment.status];
+  return {
+    ...analysis,
+    product_assessment: assessment,
+    scan_history_summary: { ...history, similarOutcomeCount },
+  };
 }
 
 async function saveDisplayName(client: SupabaseClient, userId: string, displayName: string) {
@@ -302,7 +491,7 @@ export async function createScanSession(file: File, panel: string) {
   if (displayName.length < 2) throw new Error("Enter your real name before uploading a scan.");
   await saveDisplayName(client, userId, displayName);
 
-  const scanId = crypto.randomUUID();
+  const scanId = createScanId();
   const safeFileName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_") || "package-image";
   const imagePath = `${userId}/${scanId}/${safeFileName}`;
   const { error: uploadError } = await client.storage
@@ -329,7 +518,7 @@ export async function createScanSession(file: File, panel: string) {
     message: "Panel uploaded from phone camera.",
   });
   if (eventError) throw new Error(`Scan saved, but its capture event could not be recorded: ${eventError.message}`);
-  return scanId;
+  return { id: scanId, imagePath };
 }
 
 export async function addScanStage(scanId: string, stage: ScanStage, message: string) {
@@ -440,10 +629,18 @@ export async function analyseScanWithBackend(
     formData.append("product_reference_id", productReferenceId.trim());
   }
   const apiBaseUrl = import.meta.env.VITE_API_BASE_URL ?? `http://${window.location.hostname}:8000`;
-  const response = await fetch(`${apiBaseUrl}/api/v1/scans/analyze`, {
-    method: "POST",
-    body: formData,
-  });
+  let response: Response;
+  try {
+    response = await fetch(`${apiBaseUrl}/api/v1/scans/analyze`, {
+      method: "POST",
+      body: formData,
+    });
+  } catch (error) {
+    throw new Error(
+      `Could not reach the analysis API at ${apiBaseUrl}. Check that the Render service is running, its URL is correct, and CORS_ALLOWED_ORIGINS includes ${window.location.origin}.`,
+      { cause: error },
+    );
+  }
   if (!response.ok) {
     const detail = await response.text();
     throw new Error(`Analysis failed (${response.status}): ${detail}`);
@@ -458,22 +655,38 @@ function createReportCode() {
   return Array.from(randomValues, (value) => alphabet[value % alphabet.length]).join("");
 }
 
-export async function publishSharedReport(file: File, panel: string, productReferenceId = "") {
+export async function publishSharedReport(
+  file: File,
+  panel: string,
+  productReferenceId = "",
+  pairingCode = "",
+) {
   const client = requireSupabase();
   const displayName = window.localStorage.getItem("metricheck_display_name")?.trim() ?? "";
   if (displayName.length < 2) throw new Error("Enter your real name before creating a report.");
   const userId = await ensureAnonymousUser(client);
-  const scanId = await createScanSession(file, panel);
-  await addScanStage(scanId, "quality_check", "Checking image quality and reading the label.");
-  const analysis = await analyseScanWithBackend(file, panel, productReferenceId);
-  await saveScanAnalysis(scanId, analysis);
+  const pairing = pairingCode.trim()
+    ? await resolveScanPairingWithClient(client, pairingCode)
+    : null;
+  if (pairingCode.trim() && !pairing) {
+    throw new Error("The laptop pairing code expired or was disconnected. Connect again before scanning.");
+  }
+  const priorScanHistory = await getScanHistorySummary();
+  const scan = await createScanSession(file, panel);
+  await addScanStage(scan.id, "quality_check", "Checking image quality and reading the label.");
+  const analysis = addScanHistorySummary(
+    await analyseScanWithBackend(file, panel, productReferenceId),
+    priorScanHistory,
+  );
+  await saveScanAnalysis(scan.id, analysis);
   const code = createReportCode();
   const { data, error } = await client
     .from("shared_reports")
     .insert({
       code,
       owner_uid: userId,
-      scan_id: scanId,
+      scan_id: scan.id,
+      image_path: scan.imagePath,
       display_name: displayName,
       panel,
       status: analysis.status,
@@ -484,6 +697,7 @@ export async function publishSharedReport(file: File, panel: string, productRefe
       ocr_text: analysis.ocr.text,
       analysis_result: analysis,
       review_status: analysis.review_required ? "pending" : "not_required",
+      pairing_id: pairing?.pairingId ?? null,
     })
     .select("id")
     .single();
@@ -492,7 +706,7 @@ export async function publishSharedReport(file: File, panel: string, productRefe
   let stageWarning: string | null = null;
   try {
     await addScanStage(
-      scanId,
+      scan.id,
       analysis.quality.status === "needs_retake" || analysis.review_required
         ? "action_needed"
         : "reconciling_evidence",
@@ -515,6 +729,10 @@ export async function lookupSharedReport(code: string): Promise<SharedReport | n
   if (error) throw new Error(`Could not look up the report: ${error.message}`);
   const report = (data as SharedReportRow[] | null)?.[0];
   if (!report) return null;
+  return mapSharedReport(report);
+}
+
+function mapSharedReport(report: SharedReportRow): SharedReport {
   return {
     id: report.id,
     code: report.code,
@@ -531,6 +749,213 @@ export async function lookupSharedReport(code: string): Promise<SharedReport | n
     reviewNotes: report.review_notes,
     displayName: report.display_name,
     createdAt: report.created_at,
+  };
+}
+
+async function mapPairedSharedReport(
+  client: SupabaseClient,
+  row: SharedReportRow,
+): Promise<SharedReport> {
+  const report = mapSharedReport(row);
+  if (!row.image_path) return report;
+  const { data, error } = await client.storage
+    .from(STORAGE_BUCKET)
+    .createSignedUrl(row.image_path, SIGNED_URL_TTL_SECONDS);
+  if (error) {
+    return {
+      ...report,
+      imageError: `The text report loaded, but its private photo link could not be created: ${error.message}`,
+    };
+  }
+  return { ...report, imageUrl: data.signedUrl };
+}
+
+async function resolveScanPairingWithClient(
+  client: SupabaseClient,
+  code: string,
+): Promise<ScanPairing | null> {
+  const { data, error } = await client.rpc("resolve_scan_pairing", {
+    requested_code: code.trim().toUpperCase(),
+  });
+  if (error) throw new Error(`Could not connect to the laptop pairing: ${error.message}`);
+  const pairing = (data as ScanPairingRow[] | null)?.[0];
+  return pairing
+    ? {
+      pairingId: pairing.pairing_id,
+      code: code.trim().toUpperCase(),
+      expiresAt: pairing.expires_at,
+      phoneConnected: pairing.phone_connected ?? false,
+    }
+    : null;
+}
+
+export async function resolveScanPairing(code: string): Promise<ScanPairing | null> {
+  const client = requireSupabase();
+  await ensureAnonymousUser(client);
+  return resolveScanPairingWithClient(client, code);
+}
+
+export async function connectPhoneToScanPairing(code: string): Promise<ScanPairing | null> {
+  const client = requireSupabase();
+  await ensureAnonymousUser(client);
+  const { data, error } = await client.rpc("connect_phone_to_scan_pairing", {
+    requested_code: code.trim().toUpperCase(),
+  });
+  if (error) throw new Error(`Could not permanently pair this phone: ${error.message}`);
+  const pairing = (data as ScanPairingRow[] | null)?.[0];
+  return pairing
+    ? {
+      pairingId: pairing.pairing_id,
+      code: pairing.pairing_code ?? code.trim().toUpperCase(),
+      expiresAt: pairing.expires_at,
+      phoneConnected: true,
+    }
+    : null;
+}
+
+export async function disconnectPhoneFromScanPairing(code: string) {
+  const client = requireSupabase();
+  await ensureAnonymousUser(client);
+  const { error } = await client.rpc("disconnect_phone_from_scan_pairing", {
+    requested_code: code.trim().toUpperCase(),
+  });
+  if (error) throw new Error(`Could not disconnect the laptop pairing: ${error.message}`);
+}
+
+export async function getMyScanPairing(): Promise<ScanPairing | null> {
+  const client = requireSupabase();
+  await ensureAnonymousUser(client);
+  const { data, error } = await client.rpc("get_my_scan_pairing");
+  if (error) throw new Error(`Could not restore the permanent laptop pairing: ${error.message}`);
+  const pairing = (data as ScanPairingRow[] | null)?.[0];
+  return pairing
+    ? {
+      pairingId: pairing.pairing_id,
+      code: pairing.pairing_code ?? "",
+      expiresAt: pairing.expires_at,
+      phoneConnected: pairing.phone_connected ?? false,
+    }
+    : null;
+}
+
+export async function createScanPairing(): Promise<ScanPairing> {
+  const client = requireSupabase();
+  await ensureAnonymousUser(client);
+  const code = createReportCode();
+  const { data, error } = await client.rpc("create_scan_pairing", {
+    requested_code: code,
+  });
+  if (error) throw new Error(`Could not create a phone pairing code: ${error.message}`);
+  const pairing = (data as ScanPairingRow[] | null)?.[0];
+  if (!pairing?.pairing_code) throw new Error("Supabase did not confirm the permanent device pairing.");
+  return {
+    pairingId: pairing.pairing_id,
+    code: pairing.pairing_code,
+    expiresAt: pairing.expires_at,
+    phoneConnected: pairing.phone_connected ?? false,
+  };
+}
+
+export async function revokeScanPairing(code: string) {
+  const client = requireSupabase();
+  await ensureAnonymousUser(client);
+  const { error } = await client.rpc("revoke_scan_pairing", {
+    requested_code: code.trim().toUpperCase(),
+  });
+  if (error) throw new Error(`Could not end the phone pairing: ${error.message}`);
+}
+
+export function subscribeToPairedReports(
+  code: string,
+  onChange: (reports: SharedReport[]) => void,
+  onError: (error: Error) => void,
+  onPairingChange: (pairing: ScanPairing | null) => void = () => undefined,
+) {
+  if (!isSupabaseConfigured) {
+    onError(new Error("Supabase is not configured. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY."));
+    return () => undefined;
+  }
+
+  const client = requireSupabase();
+  let cancelled = false;
+  let channel: RealtimeChannel | null = null;
+
+  async function loadReports(pairingId: string) {
+    const { data, error } = await client
+      .from("shared_reports")
+      .select("id,code,panel,status,quality_status,quality_issues,ocr_status,ocr_preview,ocr_text,analysis_result,review_status,review_decision,review_notes,display_name,created_at,pairing_id,image_path")
+      .eq("pairing_id", pairingId)
+      .order("created_at", { ascending: false });
+    if (error) throw new Error(`Could not load paired phone scans: ${error.message}`);
+    const reports = await Promise.all(
+      (data as SharedReportRow[]).map((row) => mapPairedSharedReport(client, row)),
+    );
+    if (!cancelled) onChange(reports);
+  }
+
+  void ensureAnonymousUser(client)
+    .then(async (userId) => {
+      if (cancelled) return;
+      const pairing = await resolveScanPairingWithClient(client, code);
+      if (cancelled) return;
+      if (!pairing) throw new Error("This laptop pairing code has expired or was disconnected.");
+      onPairingChange(pairing);
+
+      const refreshReports = () => {
+        void loadReports(pairing.pairingId).catch((error: unknown) => {
+          onError(error instanceof Error ? error : new Error("Could not refresh paired phone scans."));
+        });
+      };
+      channel = client
+        .channel(`paired-reports:${pairing.pairingId}`)
+        .on(
+          "postgres_changes",
+          {
+            event: "*",
+            schema: "public",
+            table: "shared_reports",
+            filter: `pairing_id=eq.${pairing.pairingId}`,
+          },
+          refreshReports,
+        )
+        .on(
+          "postgres_changes",
+          {
+            event: "UPDATE",
+            schema: "public",
+            table: "scan_pairings",
+            filter: `owner_uid=eq.${userId}`,
+          },
+          () => {
+            void resolveScanPairingWithClient(client, code)
+              .then((updatedPairing) => {
+                if (!cancelled) onPairingChange(updatedPairing);
+                if (!updatedPairing && !cancelled) {
+                  onChange([]);
+                  onError(new Error("This permanent phone pairing was disconnected."));
+                }
+              })
+              .catch((error: unknown) => {
+                onError(error instanceof Error ? error : new Error("Could not verify the phone pairing."));
+              });
+          },
+        )
+        .subscribe((status) => {
+          if (!cancelled && (status === "CHANNEL_ERROR" || status === "TIMED_OUT")) {
+            onError(new Error(`Live paired scan updates failed: ${status}.`));
+          }
+        });
+      await loadReports(pairing.pairingId);
+    })
+    .catch((error: unknown) => {
+      if (!cancelled) {
+        onError(error instanceof Error ? error : new Error("Could not start the phone pairing."));
+      }
+    });
+
+  return () => {
+    cancelled = true;
+    if (channel) void client.removeChannel(channel);
   };
 }
 

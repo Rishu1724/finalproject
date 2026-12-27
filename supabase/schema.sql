@@ -70,6 +70,7 @@ create table if not exists public.shared_reports (
   code text not null unique,
   owner_uid uuid not null references auth.users(id) on delete cascade,
   scan_id uuid not null references public.scans(id) on delete cascade,
+  image_path text,
   display_name text not null,
   panel text not null,
   status text not null,
@@ -85,6 +86,51 @@ create table if not exists public.shared_reports (
   reviewed_at timestamptz,
   created_at timestamptz not null default now()
 );
+
+create table if not exists public.scan_pairings (
+  id uuid primary key default gen_random_uuid(),
+  owner_uid uuid not null references auth.users(id) on delete cascade,
+  phone_uid uuid references auth.users(id) on delete cascade,
+  code text not null unique check (code ~ '^[A-HJ-NP-Z2-9]{12}$'),
+  expires_at timestamptz,
+  revoked_at timestamptz,
+  created_at timestamptz not null default now()
+);
+
+alter table public.scan_pairings
+  add column if not exists phone_uid uuid references auth.users(id) on delete cascade,
+  alter column expires_at drop not null;
+
+alter table public.shared_reports
+  add column if not exists image_path text,
+  add column if not exists pairing_id uuid
+    references public.scan_pairings(id) on delete set null;
+
+update public.shared_reports as reports
+set image_path = scans.image_path
+from public.scans as scans
+where reports.scan_id = scans.id
+  and reports.image_path is null;
+
+create index if not exists scan_pairings_owner_expiry_idx
+  on public.scan_pairings (owner_uid, expires_at desc);
+update public.scan_pairings as pairings
+set revoked_at = now()
+where pairings.revoked_at is null
+  and pairings.expires_at is not null
+  and pairings.expires_at <= now();
+update public.scan_pairings as pairings
+set expires_at = null
+where pairings.revoked_at is null
+  and pairings.expires_at > now();
+create unique index if not exists scan_pairings_one_active_laptop_idx
+  on public.scan_pairings (owner_uid)
+  where revoked_at is null;
+create unique index if not exists scan_pairings_one_active_phone_idx
+  on public.scan_pairings (phone_uid)
+  where phone_uid is not null and revoked_at is null;
+create index if not exists shared_reports_pairing_created_idx
+  on public.shared_reports (pairing_id, created_at desc);
 
 alter table public.shared_reports
   add column if not exists ocr_text text not null default '',
@@ -151,11 +197,13 @@ alter table public.profiles enable row level security;
 alter table public.scans enable row level security;
 alter table public.scan_events enable row level security;
 alter table public.shared_reports enable row level security;
+alter table public.scan_pairings enable row level security;
 
 grant select, insert, update on public.profiles to authenticated;
 grant select, insert, update on public.scans to authenticated;
 grant select, insert on public.scan_events to authenticated;
 grant select, insert on public.shared_reports to authenticated;
+grant select on public.scan_pairings to authenticated;
 
 drop policy if exists "Users manage their own profile" on public.profiles;
 create policy "Users manage their own profile"
@@ -193,11 +241,38 @@ create policy "Users create events for their own scans"
       select 1 from public.scans
       where scans.id = scan_id and scans.owner_uid = (select auth.uid())
     )
+    and (
+      shared_reports.image_path is null
+      or exists (
+        select 1 from public.scans
+        where scans.id = shared_reports.scan_id
+          and scans.owner_uid = (select auth.uid())
+          and scans.image_path = shared_reports.image_path
+      )
+    )
   );
 
 drop policy if exists "Users read their own shared reports" on public.shared_reports;
 create policy "Users read their own shared reports"
   on public.shared_reports for select to authenticated
+  using (owner_uid = (select auth.uid()));
+
+drop policy if exists "Paired dashboards read linked reports" on public.shared_reports;
+create policy "Paired dashboards read linked reports"
+  on public.shared_reports for select to authenticated
+  using (
+    exists (
+      select 1 from public.scan_pairings as pairings
+      where pairings.id = shared_reports.pairing_id
+        and pairings.owner_uid = (select auth.uid())
+        and (pairings.expires_at is null or pairings.expires_at > now())
+        and pairings.revoked_at is null
+    )
+  );
+
+drop policy if exists "Users read their own scan pairings" on public.scan_pairings;
+create policy "Users read their own scan pairings"
+  on public.scan_pairings for select to authenticated
   using (owner_uid = (select auth.uid()));
 
 drop policy if exists "Users create their own shared reports" on public.shared_reports;
@@ -209,7 +284,261 @@ create policy "Users create their own shared reports"
       select 1 from public.scans
       where scans.id = scan_id and scans.owner_uid = (select auth.uid())
     )
+    and (
+      pairing_id is null
+      or exists (
+        select 1 from public.scan_pairings as pairings
+        where pairings.id = shared_reports.pairing_id
+          and pairings.phone_uid = (select auth.uid())
+          and (pairings.expires_at is null or pairings.expires_at > now())
+          and pairings.revoked_at is null
+      )
+    )
   );
+
+drop function if exists public.create_scan_pairing(text);
+create function public.create_scan_pairing(requested_code text)
+returns table (pairing_id uuid, pairing_code text, expires_at timestamptz, phone_connected boolean)
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  normalized_code text := upper(btrim(coalesce(requested_code, '')));
+begin
+  if auth.uid() is null then
+    raise exception 'Authentication is required to pair devices.';
+  end if;
+  if normalized_code !~ '^[A-HJ-NP-Z2-9]{12}$' then
+    raise exception 'Pairing codes must contain exactly 12 valid characters.';
+  end if;
+
+  update public.scan_pairings as pairings
+  set revoked_at = now()
+  where pairings.owner_uid = auth.uid()
+    and pairings.revoked_at is null
+    and pairings.expires_at is not null
+    and pairings.expires_at <= now();
+
+  select pairings.id, pairings.code, pairings.expires_at, pairings.phone_uid is not null
+  into pairing_id, pairing_code, expires_at, phone_connected
+  from public.scan_pairings as pairings
+  where pairings.owner_uid = auth.uid()
+    and pairings.revoked_at is null;
+  if found then
+    return next;
+    return;
+  end if;
+
+  insert into public.scan_pairings (owner_uid, code, expires_at)
+  values (auth.uid(), normalized_code, null)
+  returning id, scan_pairings.code, scan_pairings.expires_at
+  into pairing_id, pairing_code, expires_at;
+  phone_connected := false;
+
+  return next;
+end;
+$$;
+
+create or replace function public.get_my_scan_pairing()
+returns table (
+  pairing_id uuid,
+  pairing_code text,
+  expires_at timestamptz,
+  phone_connected boolean
+)
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select pairings.id, pairings.code, pairings.expires_at, pairings.phone_uid is not null
+  from public.scan_pairings as pairings
+  where pairings.owner_uid = auth.uid()
+    and pairings.revoked_at is null
+    and (pairings.expires_at is null or pairings.expires_at > now())
+  limit 1;
+$$;
+
+create or replace function public.connect_phone_to_scan_pairing(requested_code text)
+returns table (pairing_id uuid, pairing_code text, expires_at timestamptz)
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  target_pairing public.scan_pairings%rowtype;
+begin
+  if auth.uid() is null then
+    raise exception 'Authentication is required to pair this phone.';
+  end if;
+
+  update public.scan_pairings as pairings
+  set revoked_at = now()
+  where pairings.phone_uid = auth.uid()
+    and pairings.revoked_at is null
+    and pairings.expires_at is not null
+    and pairings.expires_at <= now();
+
+  select pairings.*
+  into target_pairing
+  from public.scan_pairings as pairings
+  where pairings.code = upper(btrim(requested_code))
+    and pairings.owner_uid <> auth.uid()
+    and pairings.revoked_at is null
+    and (pairings.expires_at is null or pairings.expires_at > now())
+  for update;
+
+  if not found then
+    raise exception 'The laptop pairing code is invalid, expired, or disconnected.';
+  end if;
+  if target_pairing.phone_uid is not null and target_pairing.phone_uid <> auth.uid() then
+    raise exception 'This laptop is already permanently paired with another phone.';
+  end if;
+  if exists (
+    select 1 from public.scan_pairings as pairings
+    where pairings.phone_uid = auth.uid()
+      and pairings.owner_uid <> target_pairing.owner_uid
+      and pairings.revoked_at is null
+  ) then
+    raise exception 'This phone is already permanently paired with another laptop. Disconnect that pairing first.';
+  end if;
+
+  update public.scan_pairings as pairings
+  set phone_uid = auth.uid()
+  where pairings.id = target_pairing.id
+  returning pairings.id, pairings.code, pairings.expires_at
+  into pairing_id, pairing_code, expires_at;
+  return next;
+end;
+$$;
+
+drop function if exists public.resolve_scan_pairing(text);
+create function public.resolve_scan_pairing(requested_code text)
+returns table (pairing_id uuid, expires_at timestamptz, phone_connected boolean)
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select pairings.id, pairings.expires_at, pairings.phone_uid is not null
+  from public.scan_pairings as pairings
+  where pairings.code = upper(btrim(requested_code))
+    and (pairings.expires_at is null or pairings.expires_at > now())
+    and pairings.revoked_at is null
+    and (
+      pairings.owner_uid = auth.uid()
+      or pairings.phone_uid = auth.uid()
+    )
+  limit 1;
+$$;
+
+create or replace function public.disconnect_phone_from_scan_pairing(requested_code text)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if auth.uid() is null then
+    raise exception 'Authentication is required to disconnect this phone.';
+  end if;
+
+  update public.scan_pairings as pairings
+  set revoked_at = now()
+  where pairings.code = upper(btrim(requested_code))
+    and pairings.phone_uid = auth.uid()
+    and pairings.revoked_at is null;
+
+  if not found then
+    raise exception 'The active phone pairing was not found.';
+  end if;
+end;
+$$;
+
+create or replace function public.revoke_scan_pairing(requested_code text)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if auth.uid() is null then
+    raise exception 'Authentication is required to end a device pairing.';
+  end if;
+
+  update public.scan_pairings as pairings
+  set revoked_at = now()
+  where pairings.code = upper(btrim(requested_code))
+    and pairings.owner_uid = auth.uid()
+    and pairings.revoked_at is null;
+
+  if not found then
+    raise exception 'The active device pairing was not found.';
+  end if;
+end;
+$$;
+
+revoke all on function public.create_scan_pairing(text) from public, anon;
+grant execute on function public.create_scan_pairing(text) to authenticated;
+revoke all on function public.get_my_scan_pairing() from public, anon;
+grant execute on function public.get_my_scan_pairing() to authenticated;
+revoke all on function public.connect_phone_to_scan_pairing(text) from public, anon;
+grant execute on function public.connect_phone_to_scan_pairing(text) to authenticated;
+revoke all on function public.resolve_scan_pairing(text) from public, anon;
+grant execute on function public.resolve_scan_pairing(text) to authenticated;
+revoke all on function public.disconnect_phone_from_scan_pairing(text) from public, anon;
+grant execute on function public.disconnect_phone_from_scan_pairing(text) to authenticated;
+revoke all on function public.revoke_scan_pairing(text) from public, anon;
+grant execute on function public.revoke_scan_pairing(text) to authenticated;
+
+create or replace function public.get_scan_history_summary()
+returns table (
+  total_scans bigint,
+  expired_scans bigint,
+  possible_tampering_scans bigint,
+  passed_scans bigint,
+  human_review_scans bigint
+)
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+begin
+  if auth.uid() is null then
+    raise exception 'Authentication is required to read scan history.';
+  end if;
+
+  return query
+  select
+    count(*) as total_scans,
+    count(*) filter (
+      where scans.analysis_result #>> '{expiry_tampering,expiry_assessment,status}' = 'appears_expired'
+    ) as expired_scans,
+    count(*) filter (
+      where scans.analysis_result #>> '{expiry_tampering,status}' in (
+        'low_suspicion',
+        'medium_suspicion',
+        'high_suspicion'
+      )
+    ) as possible_tampering_scans,
+    count(*) filter (
+      where scans.analysis_result ->> 'status' = 'passed'
+        and scans.analysis_result ->> 'review_required' = 'false'
+    ) as passed_scans,
+    count(*) filter (
+      where scans.analysis_result ->> 'review_required' = 'true'
+        or scans.analysis_result ->> 'status' in ('flagged', 'needs_human_review')
+    ) as human_review_scans
+  from public.scans as scans
+  where scans.owner_uid = auth.uid()
+    and scans.analysis_result is not null;
+end;
+$$;
+
+revoke all on function public.get_scan_history_summary() from public, anon;
+grant execute on function public.get_scan_history_summary() to authenticated;
 
 drop function if exists public.get_shared_report(text);
 create function public.get_shared_report(requested_code text)
@@ -346,6 +675,22 @@ create policy "Users read their own scan images"
     and (storage.foldername(name))[1] = (select auth.uid())::text
   );
 
+drop policy if exists "Paired dashboards read linked scan images" on storage.objects;
+create policy "Paired dashboards read linked scan images"
+  on storage.objects for select to authenticated
+  using (
+    bucket_id = 'scan-images'
+    and exists (
+      select 1
+      from public.shared_reports as reports
+      join public.scan_pairings as pairings on pairings.id = reports.pairing_id
+      where reports.image_path = storage.objects.name
+        and pairings.owner_uid = (select auth.uid())
+        and pairings.revoked_at is null
+        and (pairings.expires_at is null or pairings.expires_at > now())
+    )
+  );
+
 drop policy if exists "Users upload their own scan images" on storage.objects;
 create policy "Users upload their own scan images"
   on storage.objects for insert to authenticated
@@ -365,6 +710,26 @@ begin
     )
   then
     execute 'alter publication supabase_realtime add table public.scans';
+  end if;
+  if exists (select 1 from pg_publication where pubname = 'supabase_realtime')
+    and not exists (
+      select 1 from pg_publication_tables
+      where pubname = 'supabase_realtime'
+        and schemaname = 'public'
+        and tablename = 'shared_reports'
+    )
+  then
+    execute 'alter publication supabase_realtime add table public.shared_reports';
+  end if;
+  if exists (select 1 from pg_publication where pubname = 'supabase_realtime')
+    and not exists (
+      select 1 from pg_publication_tables
+      where pubname = 'supabase_realtime'
+        and schemaname = 'public'
+        and tablename = 'scan_pairings'
+    )
+  then
+    execute 'alter publication supabase_realtime add table public.scan_pairings';
   end if;
 end;
 $$;

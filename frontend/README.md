@@ -73,22 +73,50 @@ report snapshot in Postgres.
 
 ### Phone and laptop surfaces
 
-Open `/?mode=phone` on the phone for the focused capture workspace. After
-analysis, the phone displays a 12-character report code. Enter that code in
-the laptop dashboard's **Phone report bridge** card. The report shows pass,
+Open `/?mode=phone` on the phone for the focused capture workspace. On the
+laptop dashboard's **Phone report bridge** card, create one unique permanent
+pairing code. Enter all 12 characters on the phone; it connects automatically.
+Each later phone report appears on the laptop automatically, including the
+original captured package photo, full OCR text, findings, and saved review
+updates. The same laptop and phone remain linked until either device
+disconnects; a phone and laptop account can each have only one active pairing.
+The laptop also retains a manual report-code lookup for older scans. Paired
+reports show pass,
 potentially flagged, or human-review status; each finding's detected OCR text, expected
 requirement, explanation, rule version, authority, exact provision, and
-official source link; and the complete OCR text. The original image remains
-private in the owner's Storage bucket. Treat the report code as a bearer
-credential because it grants access to the report's OCR and findings.
+official source link; the original captured image; and the complete OCR text.
+The photo stays in private Storage and the paired laptop receives only a
+short-lived signed URL while the pairing is active. Individual report-code
+lookup grants access to text/findings, not the original photo.
 
 Phone mode does not subscribe to the private `scans` collection. It creates a
-report snapshot after analysis, and the dashboard retrieves that snapshot
-through the Supabase report-code function. Run `schema.sql` again after
-updating this project so existing Supabase projects add the analysis columns
-and replace the report function with its expanded return shape. The current
-schema also adds the review decision/notes columns and a report-code review
-RPC; apply the updated SQL before using the review queue.
+report snapshot after analysis; a pairing links that snapshot to the laptop's
+permanent connection and streams changes through Supabase Realtime. Each pair
+is tied to both devices' persistent Supabase anonymous-auth user IDs and can
+only be claimed by one phone. Clearing browser data or changing the Supabase
+identity loses that device's link; the pairing is permanent while those
+identities remain and until disconnected. Pairing, revocation, and report
+access are checked by database RPCs and row-level security. Apply the updated
+`supabase/schema.sql` before using pairing: it adds the pairing table,
+one-to-one constraints, report linkage, RPCs, access policies, and Realtime
+publication, a report-to-image link, and private storage access for the paired
+laptop. The schema also adds the scan-history summary RPC used to store
+previous case counts in each new report. History counts include only analyzed
+scans under the scanning device's Supabase account; outcome categories may
+overlap. If that RPC is not installed yet, scans still save and the report
+states why historical counts are unavailable. The same schema adds review
+fields and the report-code review RPC.
+Existing report-code lookup still accepts legacy 6-character and current
+12-character codes.
+
+Each analysis shows a plain-language conclusion (appears expired, possible
+expiry-print tampering, approved checks passed, or human review required), the
+OCR date candidate, and reasons. Expiry and possible print alteration remain
+human-confirmation findings; a visual anomaly alone is not proof of tampering.
+The report displays the original photo alongside the OCR candidate text, and
+the PDF embeds the photo as supporting evidence when available. The report
+and PDF show the number of earlier scans with the same outcome and the prior
+expired, suspicious-print, passed, and human-review counts.
 
 Phone capture requires a real name. The name is stored in the user's Supabase
 `profiles` row, copied to the private scan record, and included in the report.
@@ -99,11 +127,14 @@ verification.
 ### OCR and compliance status
 
 On macOS install the Tesseract executable with `brew install tesseract`; the
-Render Docker image installs it automatically. OCR output is stored in full,
-but is always labeled candidate evidence. Only rules in `rules/active/` with
-human verification and official source references can run. A detected
-potential failure is `flagged` and remains pending human review. With the
-current empty active-rule catalog, scans remain `needs_human_review`.
+Render Docker image installs it automatically. Confirm `ocr_runtime: "ready"`
+at the Render service's `/health` endpoint after deploying; API health alone
+does not prove OCR is installed. OCR runs on original and locally enhanced
+image variants, and the selected complete OCR text is stored as candidate
+evidence. Only rules in `rules/active/` with human verification and official
+source references can run. A detected potential failure is `flagged` and
+remains pending human review. With the current empty active-rule catalog,
+scans remain `needs_human_review`.
 
 ### Expiry-date analysis
 

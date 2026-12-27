@@ -111,6 +111,20 @@
       "retrieved_on": "2026-10-29",
       "sha256": "37c5c11817f33ecf9b3976d859e09f77952a46571089732127323251211b4d31",
       "verification_status": "downloaded_pending_human_verification"
+    },
+    {
+      "document_id": "FSSAI-LABELLING-COMPENDIUM-2026-VERSION-IX",
+      "expected_filename": "documents/fssai-labelling-compendium-2026.pdf",
+      "document_title": "Food Safety and Standards (Labelling and Display) Regulations, 2020 - Version IX Compendium",
+      "document_type": "compendium",
+      "authority": "Food Safety and Standards Authority of India",
+      "official_url": "https://fssai.gov.in/docs/food-law/regulations/Comp_Labelling_Display_Version_IX_04_12_2026.pdf",
+      "publication_date": "2026-12-04",
+      "effective_date": null,
+      "retrieved_on": "2026-12-28",
+      "sha256": "6de313bd4f2a301c046a85d2e1d528b37ca5e24d561f1a9e72e51925c60df667",
+      "verification_status": "downloaded_pending_human_verification",
+      "notes": "FSSAI describes compendia as ready-reference material, not legal documents. The cover states the 2020 regulations come into force on 2027-07-01 subject to a minimum 365-day transition period. Verify provisions, effective dates, and exceptions against Gazette notifications before drafting or activating rules."
     }
   ]
 }

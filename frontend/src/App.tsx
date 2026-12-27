@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useState } from "react";
 import { Icon } from "./components/Icon";
 import { navigation, sourceCards } from "./data/dashboardData";
 import {
+  getProductAssessment,
   type ScanRecord,
   subscribeToUserScans,
 } from "./lib/scanStore";
@@ -35,6 +36,9 @@ function App() {
   }, [isPhoneMode]);
 
   const latestScan = scans[0];
+  const latestAssessment = latestScan?.analysis
+    ? getProductAssessment(latestScan.analysis)
+    : null;
   const passedScans = scans.filter((scan) => scan.analysisStatus === "passed").length;
   const flaggedScans = scans.filter((scan) => scan.analysisStatus === "flagged").length;
   const scansAwaitingReview = scans.filter(
@@ -119,20 +123,15 @@ function App() {
                   {latestScan ? (
                     <section className="panel-card live-scan-card">
                       <div className="section-heading">
-                        <div><p className="eyebrow">Live evidence session</p><h2>Latest scan: {latestScan.analysisStatus?.replaceAll("_", " ") ?? latestScan.status.replaceAll("_", " ")}</h2></div>
+                        <div><p className="eyebrow">Live evidence session</p><h2>Latest scan: {latestAssessment?.label ?? latestScan.analysisStatus?.replaceAll("_", " ") ?? latestScan.status.replaceAll("_", " ")}</h2></div>
                         <span className="live-pill"><i /> Live</span>
                       </div>
                       <div className="scan-summary">
                         <div className="scan-thumbnail">{latestScan.imageUrl ? <img src={latestScan.imageUrl} alt="Latest captured label panel" /> : <Icon name="camera" size={22} />}</div>
                         <div>
                           <strong>{latestScan.panel}</strong>
-                          <p>{latestScan.analysis?.expiry_tampering?.expiry_assessment?.status === "appears_expired"
-                            ? "The printed use-by date appears past. Confirm the package date in human review."
-                            : latestScan.analysisStatus === "flagged"
-                              ? "Potential rule findings are flagged and awaiting human review."
-                              : latestScan.analysisStatus === "passed"
-                                ? "Approved rule checks passed; review the evidence and source references."
-                                : "Evidence is stored. OCR or rule uncertainty remains a human-review case."}</p>
+                          <p>{latestAssessment?.explanation
+                            ?? "Evidence is stored. OCR or rule uncertainty remains a human-review case."}</p>
                           <span className="scan-stage">{latestScan.reviewStatus.replaceAll("_", " ")}</span>
                         </div>
                       </div>
@@ -141,7 +140,7 @@ function App() {
                       </button>
                       {latestScan.analysis && (
                         <Suspense fallback={<p className="report-review-note">Loading latest scan analysis…</p>}>
-                          <AnalysisReportDetails analysis={latestScan.analysis} />
+                          <AnalysisReportDetails analysis={latestScan.analysis} sourceImageUrl={latestScan.imageUrl} />
                         </Suspense>
                       )}
                     </section>
@@ -209,7 +208,7 @@ function App() {
                       </div>
                       {scan.analysis ? (
                         <Suspense fallback={<p className="report-review-note">Loading scan analysis…</p>}>
-                          <AnalysisReportDetails analysis={scan.analysis} />
+                          <AnalysisReportDetails analysis={scan.analysis} sourceImageUrl={scan.imageUrl} />
                         </Suspense>
                       ) : (
                         <p className="review-message">Analysis details are not stored for this scan. Run a new scan after applying the current Supabase schema.</p>

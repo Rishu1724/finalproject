@@ -16,6 +16,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from PIL import Image, ImageStat, UnidentifiedImageError
 
 from .expiry_tampering import analyze_expiry_tampering, load_verified_reference
+from .label_fields import extract_label_fields
+from .ocr import recognize_label, runtime_health
 
 try:
     import pytesseract
@@ -211,6 +213,18 @@ def evaluate_approved_rules(
         if rule.product_category == product_category and panel in rule.panels
     ]
     if not applicable_rules:
+        if not rules:
+            title = "No verified regulatory rules are active"
+            explanation = (
+                "The active rule catalog is empty, so no FSSAI or Legal Metrology "
+                "compliance checks ran. OCR and expiry findings are reported separately."
+            )
+        else:
+            title = "No approved rule applies to this panel"
+            explanation = (
+                "No human-verified source-linked rule covers this product category "
+                "and panel, so no compliance pass or failure can be determined."
+            )
         return {
             "status": "needs_human_review",
             "review_required": True,
@@ -219,14 +233,11 @@ def evaluate_approved_rules(
                 {
                     "kind": "rule_coverage",
                     "status": "needs_human_review",
-                    "title": "No approved rule applies to this panel",
+                    "title": title,
                     "field": None,
                     "observed_text": None,
                     "requirement": None,
-                    "explanation": (
-                        "No human-verified source-linked rule covers this product category "
-                        "and panel, so no compliance pass or failure can be determined."
-                    ),
+                    "explanation": explanation,
                     "rule_id": None,
                     "version": None,
                     "authority": None,
@@ -304,9 +315,121 @@ def evaluate_approved_rules(
     }
 
 
+def build_product_assessment(
+    status: str,
+    review_required: bool,
+    expiry_tampering: dict[str, object],
+    findings: list[dict[str, object]],
+) -> dict[str, str]:
+    expiry_assessment = expiry_tampering.get("expiry_assessment")
+    expiry_status = (
+        expiry_assessment.get("status")
+        if isinstance(expiry_assessment, dict)
+        else None
+    )
+    visual_status = expiry_tampering.get("visual_assessment")
+    if expiry_status == "appears_expired":
+        explanation = (
+            expiry_assessment.get("explanation")
+            if isinstance(expiry_assessment, dict)
+            else ""
+        )
+        if visual_status in {"low_suspicion", "medium_suspicion", "high_suspicion"}:
+            explanation = (
+                f"{explanation} The date region also has possible print inconsistencies; "
+                "this is not proof of alteration and needs human review."
+            )
+        return {
+            "status": "expired",
+            "label": "Appears expired — confirm the printed date",
+            "explanation": str(explanation),
+        }
+    if visual_status in {"low_suspicion", "medium_suspicion", "high_suspicion"}:
+        reasons = expiry_tampering.get("reasons")
+        return {
+            "status": "possible_tampering",
+            "label": "Possible expiry-date tampering — human review required",
+            "explanation": " ".join(reasons) if isinstance(reasons, list) else "",
+        }
+    if status == "passed" and not review_required:
+        return {
+            "status": "passed",
+            "label": "Approved checks passed",
+            "explanation": (
+                "Applicable approved rule checks passed and no expiry-date warning "
+                "or unresolved review requirement was detected. This is not product authentication."
+            ),
+        }
+    if status == "flagged":
+        flagged_findings = [
+            str(finding.get("explanation", ""))
+            for finding in findings
+            if finding.get("status") == "flagged"
+        ]
+        return {
+            "status": "needs_human_review",
+            "label": "Potential issue detected — human review required",
+            "explanation": " ".join(flagged_findings)
+            or "A potential rule discrepancy needs a human to verify it against the package.",
+        }
+    return {
+        "status": "needs_human_review",
+        "label": "Unable to verify automatically — human review required",
+        "explanation": (
+            "OCR, image quality, expiry-date context, or approved-rule coverage is "
+            "insufficient for a reliable pass or failure."
+        ),
+    }
+
+
+def _include_localized_expiry_in_ocr_text(
+    ocr_text: str,
+    expiry_tampering: dict[str, object],
+) -> str:
+    if (
+        expiry_tampering.get("date_localization_method") != "expiry_label_crop_ocr"
+        or expiry_tampering.get("date_context") != "expiry_labelled"
+        or not isinstance(expiry_tampering.get("expiry_date_detected"), str)
+    ):
+        return ocr_text
+
+    expiry_date = str(expiry_tampering["expiry_date_detected"])
+    lines = ocr_text.splitlines()
+    label_pattern = re.compile(
+        r"\b(?:exp(?:iry|iration)?|use\s*by|best\s*before|best\s*by|consume\s*before)\b",
+        re.IGNORECASE,
+    )
+    inline_pattern = re.compile(
+        r"(\b(?:exp(?:iry|iration)?|use\s*by|best\s*before|best\s*by|consume\s*before)\b\s*[:=]?\s*)[\d./-]+",
+        re.IGNORECASE,
+    )
+    for index, line in enumerate(lines):
+        if not label_pattern.search(line):
+            continue
+        inline_match = inline_pattern.search(line)
+        if inline_match:
+            lines[index] = inline_pattern.sub(
+                rf"\g<1>{expiry_date}",
+                line,
+                count=1,
+            )
+            return "\n".join(lines)
+        for date_index in range(index + 1, min(len(lines), index + 4)):
+            if re.fullmatch(r"[\d\s./:-]+", lines[date_index].strip()) and re.search(
+                r"\d",
+                lines[date_index],
+            ):
+                lines[date_index] = expiry_date
+                return "\n".join(lines)
+        lines.insert(index + 1, expiry_date)
+        return "\n".join(lines)
+
+    return ocr_text
+
+
 @app.get("/health")
 def health() -> dict[str, str]:
-    return {"status": "ok", "service": "metricheck-api"}
+    return {"status": "ok", "service": "metricheck-api", **runtime_health()}
 
 
 @app.get("/api/v1/rules")
@@ -359,38 +482,13 @@ async def analyze_scan(
     elif brightness > 235:
         quality_issues.append("Reduce glare or direct reflection.")
 
-    ocr_text = ""
-    ocr_status = "unavailable"
-    ocr_error = None
-    ocr_data = None
-    ocr_word_boxes_status = "not_run"
-    ocr_word_boxes_error = None
-    if pytesseract is not None:
-        configured_tesseract = os.getenv("TESSERACT_CMD")
-        if configured_tesseract:
-            pytesseract.pytesseract.tesseract_cmd = configured_tesseract
-        try:
-            ocr_text = pytesseract.image_to_string(image_data).strip()
-            ocr_status = "completed" if ocr_text else "completed_no_text"
-            if re.search(r"\d", ocr_text):
-                try:
-                    ocr_data = pytesseract.image_to_data(
-                        image_data,
-                        output_type=pytesseract.Output.DICT,
-                    )
-                    ocr_word_boxes_status = "completed"
-                except (pytesseract.TesseractNotFoundError, OSError) as error:
-                    ocr_word_boxes_status = "failed"
-                    ocr_word_boxes_error = str(error)
-                except TESSERACT_ERRORS as error:
-                    ocr_word_boxes_status = "failed"
-                    ocr_word_boxes_error = str(error)
-        except (pytesseract.TesseractNotFoundError, OSError):
-            ocr_status = "runtime_not_installed"
-            ocr_error = "The Tesseract executable could not be started."
-        except TESSERACT_ERRORS as error:
-            ocr_status = "processing_error"
-            ocr_error = str(error)
+    ocr_result = recognize_label(image_data)
+    ocr_text = ocr_result.text
+    ocr_status = ocr_result.status
+    ocr_error = ocr_result.error
+    ocr_data = ocr_result.data
+    ocr_word_boxes_status = ocr_result.word_boxes_status
+    ocr_word_boxes_error = ocr_result.word_boxes_error
 
     try:
         reference_image, reference_metadata = load_verified_reference(product_reference_id)
@@ -412,6 +510,7 @@ async def analyze_scan(
             status_code=500,
             detail=f"Tesseract character segmentation failed during expiry analysis: {error}",
         ) from error
+    ocr_text = _include_localized_expiry_in_ocr_text(ocr_text, expiry_tampering)
     for issue in expiry_tampering["image_quality"]["issues"]:
         if issue not in quality_issues:
             quality_issues.append(issue)
@@ -473,6 +572,12 @@ async def analyze_scan(
         evaluation = evaluate_approved_rules(ocr_text, panel, product_category, rules)
 
     findings = list(evaluation["findings"])
+    expiry_date_value = expiry_tampering.get("expiry_date_detected")
+    ocr_candidate_fields = extract_label_fields(
+        ocr_text,
+        expiry_date_value if isinstance(expiry_date_value, str) else None,
+    )
+    fields = [*evaluation["fields"], *ocr_candidate_fields]
     if expiry_tampering["status"] != "no_suspicious_visual_inconsistency":
         findings.append(
             {
@@ -516,6 +621,12 @@ async def analyze_scan(
     overall_status = evaluation["status"]
     if expiry_tampering["manual_verification_required"] and overall_status != "flagged":
         overall_status = "needs_human_review"
+    product_assessment = build_product_assessment(
+        overall_status,
+        review_required,
+        expiry_tampering,
+        findings,
+    )
 
     return {
         "scan_id": f"scan_{uuid4().hex[:12]}",
@@ -529,6 +640,7 @@ async def analyze_scan(
         },
         "status": overall_status,
         "review_required": review_required,
+        "product_assessment": product_assessment,
         "quality": {
             "width": width,
             "height": height,
@@ -545,7 +657,7 @@ async def analyze_scan(
             "message": "OCR text is candidate evidence and requires confirmation.",
         },
         "expiry_tampering": expiry_tampering,
-        "fields": evaluation["fields"],
+        "fields": fields,
         "findings": findings,
         "rules_applied": evaluation["rules_applied"],
         "source_references": load_source_references(),

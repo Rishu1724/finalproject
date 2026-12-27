@@ -27,7 +27,7 @@ function ReviewCard({
         {scan.imageUrl && <a href={scan.imageUrl} rel="noreferrer" target="_blank">Open original image</a>}
       </div>
       {scan.analysis ? (
-        <AnalysisReportDetails analysis={scan.analysis} />
+        <AnalysisReportDetails analysis={scan.analysis} sourceImageUrl={scan.imageUrl} />
       ) : (
         <p className="review-message">This scan is pending review, but its analysis details were not saved. Check scan persistence and rerun the analysis.</p>
       )}

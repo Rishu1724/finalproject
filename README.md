@@ -213,7 +213,7 @@ prototype; it is not yet an automated food-label compliance checker.
 
 - **Dashboard shell:** responsive dashboard layout, sidebar navigation,
   source-readiness cards, scan metrics, latest evidence session, and a phone
-  report-code entry. Navigation entries for Results, Listing Comparison,
+  pairing/report bridge. Navigation entries for Results, Listing Comparison,
   History, Reports, Human Review, and Rule Management currently show
   explanatory placeholder screens; they are not complete modules.
 - **Phone capture:** open `/?mode=phone` to enter a display name, choose a
@@ -227,17 +227,37 @@ prototype; it is not yet an automated food-label compliance checker.
   owner-scoped scan/profile/event/report records in Postgres. The dashboard
   receives the current owner's scan changes through Supabase Realtime and
   displays a short-lived signed image URL for the owner's saved image.
-- **Phone-to-dashboard report bridge:** after phone analysis, the user gets a
-  12-character report code. The dashboard looks up the full structured report:
+- **Phone-to-dashboard pairing:** generate one unique 12-character code on the
+  dashboard, enter it once on the phone, and the laptop receives full phone
+  reports and human-review updates automatically. Each Supabase account can
+  have one active laptop pairing and each phone account can belong to one
+  active pairing; the phone connects as soon as the full code is entered, and
+  the link persists until either device disconnects, provided both browsers
+  retain their Supabase anonymous-auth identities. The
+  dashboard also retains manual 6- or 12-character report lookup for older
+  reports. Paired reports include the original package photo through a
+  short-lived private URL, alongside:
   outcome, OCR text, candidate fields, image quality, findings, requirement vs.
   detected text, rule versions, and official source references. The original
-  image remains private; the report code grants access to report text and must
-  be treated as a bearer credential.
+  image remains in private Storage; only the owner and active paired laptop
+  can view it. Pairing codes must be treated as credentials.
+- **Plain-language scan conclusion:** every new analysis states whether the
+  printed use-by date appears expired, expiry printing looks potentially
+  tampered, approved checks passed, or human verification is required. An
+  expired date or visual print concern is still explicitly subject to human
+  confirmation and is not called product authentication. Reports and PDFs
+  include counts of earlier analyzed scans in that Supabase account, the
+  number with a similar outcome, and a breakdown of expired, suspected print
+  concerns, passed checks, and human-review cases. Categories can overlap;
+  these counts are not verified incidents.
 - **Image analysis API:** FastAPI accepts JPEG, PNG, and WebP uploads up to
   12 MB, rejects invalid/empty/unreadable uploads, measures image dimensions
-  and brightness, and runs Tesseract OCR when the system runtime is installed.
-  Full candidate OCR text and the complete analysis JSON are persisted on the
-  scan and report rows in Supabase.
+  and brightness, and runs three Tesseract passes over the original and
+  locally enhanced image when the system runtime is installed. It selects
+  using observed OCR confidence and word coverage, maps date word boxes back
+  to source-image coordinates, and retains the selected full OCR text.
+  Full candidate OCR text and the complete analysis JSON are persisted on
+  the scan and report rows in Supabase.
 - **Expiry-date print inspection:** the existing scan API locates an expiry
   date from OCR, measures character-level normalized stroke thickness,
   height, contrast, baseline, spacing, and nearby background texture, and
@@ -496,8 +516,10 @@ Tesseract OCR runtime inside the API image.
    and report lookup; Render continues to analyze the uploaded image.
 
 The Render free service may sleep while idle, so the first API request can be
-delayed while it starts. Image analysis remains evidence-only and does not
-produce a legal compliance verdict.
+delayed while it starts. Check `https://<render-service>/health` and verify
+`ocr_runtime` is `ready`; the API can be healthy while Tesseract is missing.
+Image analysis remains evidence-only and does not produce a legal compliance
+verdict.
 
 To enable same-product expiry-print comparisons, add permissioned reference
 images and human verification metadata to
@@ -525,6 +547,11 @@ the review columns and report-review RPC used by the new human-review screens.
 
 | Date | Change | Reason | Files | Verification |
 | --- | --- | --- | --- | --- |
+| 2026-12-28 | Linked expiry labels to the nearest date when OCR grouped multiple dates on one line or split the label across lines, and expanded OCR candidate extraction to tolerate punctuation and reversed date-label order. | The uploaded report contained full OCR text including a use-by date, but the analyzer left expiry and label fields blank because OCR line grouping did not preserve the expected label order. | `backend/app/expiry_tampering.py`, `backend/app/label_fields.py`, `backend/tests/test_expiry_tampering.py`, `backend/tests/test_label_fields.py`, `backend/README.md`, `README.md` | Targeted expiry and label-field regression tests and `git diff --check` passed. |
+| 2026-12-28 | Downloaded and archived the official FSSAI Labelling and Display Version IX compendium, recorded its URL and SHA-256, and generated searchable extracted text. Kept all rules inactive pending verification against Gazette notifications and effective dates. | Obtain the current official source without misrepresenting an FSSAI compendium as binding law or activating unreviewed interpretations. | `legal-sources/source-manifest.json`, `legal-sources/documents/fssai-labelling-compendium-2026.pdf`, `legal-sources/documents/README.md`, `legal-sources/extracted-text/fssai-labelling-compendium-2026.txt`, `legal-sources/extracted-text/README.md`, `legal-sources/README.md`, `README.md` | Official URL downloaded successfully; SHA-256 recorded; PDF identified as 44 pages; 73,192 text characters extracted; cover commencement date (2027-07-01) recorded; no rules activated. |
+| 2026-12-27 | Added original captured photos to authorized paired reports and PDF evidence, linked each report to its private Storage object with a paired-laptop-only signed URL policy, and made phone pairing connect automatically when the full permanent code is entered. | Let reviewers compare OCR text directly with the source package photo, and make the laptop's unique login code quick to reuse on the same phone without making images public. | `supabase/schema.sql`, `frontend/src/lib/scanStore.ts`, `frontend/src/lib/reportPdf.ts`, `frontend/src/components/ReportLinkCard.tsx`, `frontend/src/components/PhoneScanApp.tsx`, `frontend/src/components/ScanDialog.tsx`, `frontend/src/components/HumanReviewQueue.tsx`, `frontend/src/App.tsx`, `frontend/src/styles.css`, `frontend/README.md`, `README.md` | Frontend TypeScript check/production build and `git diff --check` passed. The Supabase image-access policy and pairing RPC changes still require applying the updated schema; cross-device photo signing was not tested against the remote database. |
+| 2026-12-27 | Added plain-language expired/possible-tampering/pass/human-review conclusions, account-scoped prior-case counts in saved reports and PDFs, and a permanent unique phone-to-laptop pairing with realtime report/review sync and explicit disconnect from either device. | Make OCR results immediately understandable, show the count of earlier similar outcomes without inventing incidents, and keep each phone linked to only one laptop until unpaired. | `backend/app/main.py`, `backend/tests/test_rule_evaluation.py`, `frontend/src/App.tsx`, `frontend/src/components/PhoneScanApp.tsx`, `frontend/src/components/ReportLinkCard.tsx`, `frontend/src/components/ScanDialog.tsx`, `frontend/src/lib/scanStore.ts`, `frontend/src/lib/reportPdf.ts`, `frontend/src/styles.css`, `supabase/schema.sql`, `backend/README.md`, `frontend/README.md`, `README.md` | Frontend TypeScript/build, backend tests, Python syntax/diagnostic checks, and `git diff --check` passed. Remote Supabase SQL and cross-device pairing cannot be verified until the updated schema is applied; historical counts are per Supabase account, not global. |
+| 2026-12-27 | Added three-pass locally enhanced Tesseract OCR with confidence/coverage candidate selection and source-coordinate word boxes; made report-code lookup explicit, expanded full OCR by default, surfaced OCR/API connectivity failures, and added OCR runtime readiness to health checks. | The deployed phone flow produced a report while OCR was `runtime_not_installed`, and laptop report lookup needed a clear submit action and usable success/error behavior across devices. | `backend/app/ocr.py`, `backend/app/main.py`, `backend/tests/test_ocr.py`, `backend/tests/test_rule_evaluation.py`, `frontend/src/components/ReportLinkCard.tsx`, `frontend/src/components/PhoneScanApp.tsx`, `frontend/src/components/ScanDialog.tsx`, `frontend/src/lib/scanStore.ts`, `frontend/src/styles.css`, `backend/README.md`, `frontend/README.md`, `README.md` | Frontend production build and all 25 backend tests passed. Real local Tesseract 5.5.6 recognized all text in a synthetic product label; browser lookup loaded an existing report with its 6-character code; live API CORS preflight passed. Live Render analysis returned `runtime_not_installed`, confirming its deployed service still lacks Tesseract; redeploy the Docker image from this repository to restore OCR. |
 | 2026-12-27 | Load submitter names from the Supabase profile in phone and desktop scan forms, and synchronize owner-queue review updates to linked shared reports in the database. | Avoid relying only on browser-local profile state and keep review data consistent across scan and report records. | `frontend/src/lib/scanStore.ts`, `frontend/src/components/PhoneScanApp.tsx`, `frontend/src/components/ScanDialog.tsx`, `supabase/schema.sql`, `README.md` | Frontend production build and all 21 backend tests passed; browser checks confirmed both scan forms show the required saved name without profile-load warnings, and dashboard scans refresh from Supabase. No image upload or review update was performed. The schema SQL was not applied to the remote database. |
 | 2026-12-27 | Added a required, visible submitter-name field to the desktop scan dialog and save the entered name before scan persistence. | The dashboard upload flow previously displayed a validation message requiring a name but gave users no field to enter one. | `frontend/src/components/ScanDialog.tsx`, `README.md` | Frontend production build passed; browser verification confirmed the visible required name input accepts text and the dialog closes normally. No image was uploaded or new database record created. |
 | 2026-12-27 | Show complete saved analysis reports on the dashboard and scan history, update dashboard state immediately after a saved scan, support read-only loading from schemas without review columns, and fix the shared-report SQL function delimiter. | Keep OCR, expiry findings, source comparisons, and review context visible after scanning while remaining readable on projects with the older scan schema. | `frontend/src/App.tsx`, `frontend/src/components/ScanDialog.tsx`, `frontend/src/lib/scanStore.ts`, `supabase/schema.sql`, `README.md` | Frontend production build and all 21 backend unit tests passed; the local dashboard loaded four saved scans and four review forms without a scan-load or migration warning. No review decision was submitted and the SQL was not run against the remote Supabase project. |

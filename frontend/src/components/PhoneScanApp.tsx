@@ -1,10 +1,13 @@
-import { useEffect, useRef, useState, type ChangeEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import { Icon } from "./Icon";
 import { AnalysisReportDetails } from "./ReportLinkCard";
 import { ReviewDecisionForm } from "./ReviewDecisionForm";
 import {
-  publishSharedReport,
+  connectPhoneToScanPairing,
+  disconnectPhoneFromScanPairing,
   loadDisplayName,
+  publishSharedReport,
+  resolveScanPairing,
   saveSharedReportReview,
   type AnalysisResult,
 } from "../lib/scanStore";
@@ -18,6 +21,12 @@ export function PhoneScanApp({ onDesktopView }: PhoneScanAppProps) {
   const [panel, setPanel] = useState("Front panel");
   const [productReferenceId, setProductReferenceId] = useState("");
   const [reportCode, setReportCode] = useState("");
+  const [pairingCode, setPairingCode] = useState(() => localStorage.getItem("metricheck_phone_pairing_code") ?? "");
+  const [pairingConnected, setPairingConnected] = useState(false);
+  const [pairingStatus, setPairingStatus] = useState(() =>
+    localStorage.getItem("metricheck_phone_pairing_code") ? "Checking the saved laptop session..." : "",
+  );
+  const [pairingBusy, setPairingBusy] = useState(false);
   const [analysisResult, setAnalysisResult] = useState<AnalysisResult | null>(null);
   const [reviewComplete, setReviewComplete] = useState(false);
   const [status, setStatus] = useState("");
@@ -25,7 +34,18 @@ export function PhoneScanApp({ onDesktopView }: PhoneScanAppProps) {
   const [displayName, setDisplayName] = useState(() => localStorage.getItem("metricheck_display_name") ?? "");
   const fileInputRef = useRef<HTMLInputElement>(null);
   const displayNameEdited = useRef(false);
+  const autoConnectCode = useRef("");
   const [profileLoadError, setProfileLoadError] = useState("");
+  const imagePreviewUrl = useMemo(
+    () => image ? URL.createObjectURL(image) : null,
+    [image],
+  );
+
+  useEffect(() => {
+    return () => {
+      if (imagePreviewUrl) URL.revokeObjectURL(imagePreviewUrl);
+    };
+  }, [imagePreviewUrl]);
 
   useEffect(() => {
     let cancelled = false;
@@ -42,6 +62,87 @@ export function PhoneScanApp({ onDesktopView }: PhoneScanAppProps) {
       cancelled = true;
     };
   }, []);
+
+  useEffect(() => {
+    const normalizedCode = pairingCode.trim().toUpperCase();
+    if (
+      normalizedCode.length !== 12
+      || pairingConnected
+      || pairingBusy
+      || localStorage.getItem("metricheck_phone_pairing_code") === normalizedCode
+      || autoConnectCode.current === normalizedCode
+    ) return;
+    const timeout = window.setTimeout(() => {
+      autoConnectCode.current = normalizedCode;
+      void connectToLaptop();
+    }, 350);
+    return () => window.clearTimeout(timeout);
+  }, [pairingCode, pairingConnected, pairingBusy]);
+
+  useEffect(() => {
+    const savedCode = localStorage.getItem("metricheck_phone_pairing_code");
+    if (!savedCode) return;
+    let cancelled = false;
+    void resolveScanPairing(savedCode)
+      .then((pairing) => {
+        if (cancelled) return;
+        setPairingConnected(Boolean(pairing));
+        setPairingStatus(pairing
+          ? "Permanently connected to this laptop. Scans will sync until either device disconnects."
+          : "The saved laptop pairing was disconnected. Enter a new code to pair again.");
+        if (!pairing) localStorage.removeItem("metricheck_phone_pairing_code");
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) setPairingStatus(error instanceof Error ? error.message : "Could not check the saved laptop pairing.");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  async function connectToLaptop() {
+    const normalizedCode = pairingCode.trim().toUpperCase();
+    if (normalizedCode.length !== 12) {
+      setPairingConnected(false);
+      setPairingStatus("Enter the 12-character code shown on the laptop dashboard.");
+      return;
+    }
+    autoConnectCode.current = normalizedCode;
+    setPairingBusy(true);
+    setPairingStatus("Checking the pairing code...");
+    try {
+      const pairing = await connectPhoneToScanPairing(normalizedCode);
+      if (!pairing) {
+        setPairingConnected(false);
+        setPairingStatus("The laptop pairing could not be confirmed. Check the code and try again.");
+        return;
+      }
+      localStorage.setItem("metricheck_phone_pairing_code", pairing.code);
+      setPairingCode(pairing.code);
+      setPairingConnected(true);
+      setPairingStatus("Permanently connected to this laptop. Scans will sync until either device disconnects.");
+    } catch (error) {
+      setPairingConnected(false);
+      setPairingStatus(error instanceof Error ? error.message : "Could not connect to the laptop.");
+    } finally {
+      setPairingBusy(false);
+    }
+  }
+
+  async function disconnectFromLaptop() {
+    setPairingBusy(true);
+    try {
+      await disconnectPhoneFromScanPairing(pairingCode);
+      localStorage.removeItem("metricheck_phone_pairing_code");
+      setPairingCode("");
+      setPairingConnected(false);
+      setPairingStatus("Phone disconnected from the laptop. Pairing again requires a new code.");
+    } catch (error) {
+      setPairingStatus(error instanceof Error ? error.message : "Could not disconnect from the laptop.");
+    } finally {
+      setPairingBusy(false);
+    }
+  }
 
   function choosePhoto() {
     fileInputRef.current?.click();
@@ -62,16 +163,32 @@ export function PhoneScanApp({ onDesktopView }: PhoneScanAppProps) {
       setStatus("Enter your real name before creating the report.");
       return;
     }
+    if (pairingCode.trim() && !pairingConnected) {
+      setStatus("Reconnect to the laptop or clear the pairing code before scanning.");
+      return;
+    }
     localStorage.setItem("metricheck_display_name", displayName.trim());
     setBusy(true);
     setStatus("Uploading and preparing your report...");
     try {
-      const report = await publishSharedReport(image, panel, productReferenceId);
+      const report = await publishSharedReport(image, panel, productReferenceId, pairingConnected ? pairingCode : "");
       setReportCode(report.code);
       setAnalysisResult(report.analysis);
-      setStatus(report.stageWarning
-        ? `Report is ready, but the scan timeline needs attention: ${report.stageWarning}`
-        : "Report ready. The full analysis is shown below.");
+      if (report.analysis.ocr.status !== "completed") {
+        setStatus(
+          `Report saved, but OCR status is "${report.analysis.ocr.status}". Check the analysis API health before relying on extracted text.`,
+        );
+      } else if (report.stageWarning) {
+        setStatus(`Report is ready, but the scan timeline needs attention: ${report.stageWarning}`);
+      } else {
+        const similarCount = report.analysis.scan_history_summary?.similarOutcomeCount;
+        setStatus(
+          `${report.analysis.product_assessment?.label ?? "Analysis complete"}. `
+          + (similarCount === undefined
+            ? "Past case counts are unavailable; see the report for the reason."
+            : `${similarCount} similar prior case(s) found in this account.`),
+        );
+      }
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "The report could not be created.");
     } finally {
@@ -88,9 +205,37 @@ export function PhoneScanApp({ onDesktopView }: PhoneScanAppProps) {
       <section className="phone-hero">
         <p className="eyebrow">MOBILE EVIDENCE CAPTURE</p>
         <h1>Scan a food label<br /><span>with confidence.</span></h1>
-        <p>Capture one clear panel. We will check the image, read candidate text, and send only the analysis report to your dashboard.</p>
+        <p>Capture one clear panel. We read candidate text and securely show the original photo and full report on your paired laptop.</p>
       </section>
       <section className="phone-card">
+        <div className="phone-pairing">
+          <label className="field-label" htmlFor="phone-pairing-code">Laptop login code (optional)</label>
+          <div className="phone-pairing-controls">
+            <input
+              autoCapitalize="characters"
+              autoComplete="off"
+              className="phone-name-input"
+              id="phone-pairing-code"
+              maxLength={12}
+              onChange={(event) => {
+                const nextCode = event.target.value.replace(/\s/g, "").toUpperCase();
+                if (nextCode !== pairingCode) autoConnectCode.current = "";
+                setPairingCode(nextCode);
+                setPairingConnected(false);
+                setPairingStatus("Code changed. Connect again to share scans with the laptop.");
+                localStorage.removeItem("metricheck_phone_pairing_code");
+              }}
+              placeholder="Enter laptop code to connect automatically"
+              value={pairingCode}
+            />
+            {pairingConnected
+              ? <button className="button outline-button" disabled={pairingBusy} onClick={() => void disconnectFromLaptop()} type="button">{pairingBusy ? "Disconnecting…" : "Disconnect"}</button>
+              : <button className="button outline-button" disabled={pairingBusy || pairingCode.length !== 12} onClick={() => void connectToLaptop()} type="button">{pairingBusy ? "Connecting…" : "Connect"}</button>}
+          </div>
+          <small className={pairingConnected ? "phone-pairing-success" : "phone-field-help"} role="status">
+            {pairingStatus || "Finish entering the 12-character code and this phone connects automatically. The link stays until either device disconnects."}
+          </small>
+        </div>
         <label className="field-label" htmlFor="phone-name">Your name</label>
         <input
           autoComplete="name"
@@ -128,7 +273,7 @@ export function PhoneScanApp({ onDesktopView }: PhoneScanAppProps) {
           <Icon name="camera" size={30} />
           <strong>{image ? image.name : "Take a label photo"}</strong>
           <span>Use bright, even light and keep all text inside the frame.</span>
-          {image && <img className="phone-preview" src={URL.createObjectURL(image)} alt="Selected package label" />}
+          {imagePreviewUrl && <img className="phone-preview" src={imagePreviewUrl} alt="Selected package label" />}
           <button className="button outline-button capture-button" onClick={choosePhoto} type="button">
             <Icon name="camera" size={16} /> {image ? "Retake photo" : "Open camera"}
           </button>
@@ -140,7 +285,7 @@ export function PhoneScanApp({ onDesktopView }: PhoneScanAppProps) {
         </button>
         {status && <p className="phone-status" role="status">{status}</p>}
         {reportCode && <div className="report-code"><span>REPORT CODE</span><strong>{reportCode}</strong><small>The full report is shown below and can also be opened from the laptop dashboard.</small></div>}
-        {analysisResult && <AnalysisReportDetails analysis={analysisResult} />}
+        {analysisResult && <AnalysisReportDetails analysis={analysisResult} sourceImageUrl={imagePreviewUrl ?? undefined} />}
         {reportCode && analysisResult?.review_required && !reviewComplete && (
           <ReviewDecisionForm
             idPrefix={`phone-report-${reportCode}`}
@@ -152,7 +297,7 @@ export function PhoneScanApp({ onDesktopView }: PhoneScanAppProps) {
         )}
         {reviewComplete && <p className="phone-status" role="status">Your review decision and notes were saved with the report.</p>}
       </section>
-      <p className="phone-safety"><Icon name="shield" size={14} /> Images stay protected. Only the generated report summary is shared.</p>
+      <p className="phone-safety"><Icon name="shield" size={14} /> Images stay in private Storage; your account and permanently paired laptop can view the captured photo.</p>
     </main>
   );
 }

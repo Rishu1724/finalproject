@@ -218,6 +218,39 @@ class ExpiryTamperingTests(unittest.TestCase):
         self.assertEqual(result["expiry_date_detected"], "07-02-2027")
         self.assertEqual(result["date_context"], "expiry_labelled")
 
+    def test_compact_ocr_date_after_expiry_label_is_normalized(self) -> None:
+        candidate = expiry_tampering._candidate_from_lines(ocr_data("1701/26"))
+
+        self.assertIsNotNone(candidate)
+        self.assertEqual(candidate["value"], "17/01/26")
+        self.assertEqual(candidate["context"], "expiry_labelled")
+
+    def test_expiry_label_crop_recovers_a_date_from_rotated_ocr_line(self) -> None:
+        image = Image.new("RGB", (640, 240), "white")
+        source_data = {
+            "text": ["USE", "BY", "17101126"],
+            "left": [20, 60, 120],
+            "top": [30, 30, 30],
+            "width": [30, 25, 80],
+            "height": [15, 15, 15],
+            "conf": ["90", "90", "70"],
+            "page_num": [1, 1, 1],
+            "block_num": [1, 1, 1],
+            "par_num": [1, 1, 1],
+            "line_num": [1, 1, 1],
+        }
+        with patch.object(
+            expiry_tampering.pytesseract,
+            "image_to_data",
+            side_effect=[source_data, ocr_data("17/01/26")],
+        ):
+            candidate = expiry_tampering._localized_expiry_label_date_candidate(image)
+
+        self.assertIsNotNone(candidate)
+        self.assertEqual(candidate["value"], "17/01/26")
+        self.assertEqual(candidate["context"], "expiry_labelled")
+        self.assertEqual(candidate["date_localization_method"], "expiry_label_crop_ocr")
+
     def test_invalid_date_candidate_is_not_reported_as_an_expiry_date(self) -> None:
         image, _ = synthetic_label()
         result = expiry_tampering.analyze_expiry_tampering(
@@ -254,6 +287,46 @@ class ExpiryTamperingTests(unittest.TestCase):
         self.assertEqual(assessment["status"], "appears_expired")
         self.assertEqual(assessment["parsed_date"], "2026-01-17")
         self.assertTrue(assessment["appears_expired"])
+
+    def test_expiry_label_selects_nearest_date_when_multiple_dates_share_a_line(self) -> None:
+        data = {
+            "text": ["PKD.", "18/08/25", "OTHER", "17/01/26", "USE", "BY"],
+            "left": [10, 55, 150, 210, 290, 330],
+            "top": [20] * 6,
+            "width": [35, 80, 45, 80, 35, 25],
+            "height": [20] * 6,
+            "conf": ["90"] * 6,
+            "page_num": [1] * 6,
+            "block_num": [1] * 6,
+            "par_num": [1] * 6,
+            "line_num": [1] * 6,
+        }
+
+        candidate = expiry_tampering._candidate_from_lines(data)
+
+        self.assertIsNotNone(candidate)
+        self.assertEqual(candidate["value"], "17/01/26")
+        self.assertEqual(candidate["context"], "expiry_labelled")
+
+    def test_expiry_label_on_adjacent_ocr_line_links_to_nearest_date(self) -> None:
+        data = {
+            "text": ["18/08/25", "17/01/26", "USE", "BY"],
+            "left": [20, 20, 20, 55],
+            "top": [20, 55, 85, 85],
+            "width": [80, 80, 30, 25],
+            "height": [18] * 4,
+            "conf": ["90"] * 4,
+            "page_num": [1] * 4,
+            "block_num": [1] * 4,
+            "par_num": [1] * 4,
+            "line_num": [1, 2, 3, 3],
+        }
+
+        candidate = expiry_tampering._candidate_from_lines(data)
+
+        self.assertIsNotNone(candidate)
+        self.assertEqual(candidate["value"], "17/01/26")
+        self.assertEqual(candidate["context"], "expiry_labelled")
 
     def test_preprocessed_local_ocr_recovers_a_date_missed_by_full_image_ocr(self) -> None:
         image = Image.new("RGB", (640, 800), "white")

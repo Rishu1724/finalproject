@@ -1,5 +1,5 @@
 import { jsPDF } from "jspdf";
-import type { AnalysisResult } from "./scanStore";
+import { getProductAssessment, type AnalysisResult } from "./scanStore";
 
 const PAGE_WIDTH = 210;
 const PAGE_HEIGHT = 297;
@@ -16,8 +16,9 @@ function formatDate(value: string | null | undefined) {
   return Number.isNaN(parsed.valueOf()) ? value : parsed.toLocaleString();
 }
 
-export function createAnalysisPdf(analysis: AnalysisResult) {
+export function createAnalysisPdf(analysis: AnalysisResult, sourcePhotoData?: string) {
   const pdf = new jsPDF({ format: "a4", unit: "mm" });
+  const productAssessment = getProductAssessment(analysis);
   pdf.setProperties({
     title: `MetriCheck review report ${analysis.scan_id}`,
     subject: "Food package label and expiry-print review",
@@ -65,11 +66,12 @@ export function createAnalysisPdf(analysis: AnalysisResult) {
 
   paragraph("METRICHECK AI", { bold: true, color: [31, 66, 120], size: 11 });
   paragraph("PACKAGE PRINT AND EXPIRY REVIEW REPORT", { bold: true, size: 15 });
-  paragraph(`Analysis status: ${normalize(analysis.expiry_tampering?.status_label ?? analysis.status)}`, {
+  paragraph(`Screening conclusion: ${productAssessment.label}`, {
     bold: true,
-    color: analysis.review_required ? [156, 74, 14] : [30, 112, 73],
+    color: productAssessment.status === "passed" ? [30, 112, 73] : [156, 74, 14],
     size: 11,
   });
+  paragraph(productAssessment.explanation);
   paragraph(
     analysis.review_required
       ? "HUMAN REVIEW REQUIRED - automated image analysis is evidence for review, not proof of counterfeiting."
@@ -86,7 +88,30 @@ export function createAnalysisPdf(analysis: AnalysisResult) {
   keyValue("Image file", analysis.image.filename);
   keyValue("Image dimensions", `${analysis.quality.width} x ${analysis.quality.height}px`);
 
-  section("2", "Automated findings");
+  section("2", "Historical case counts");
+  const history = analysis.scan_history_summary;
+  if (history) {
+    keyValue("History scope", history.scope);
+    keyValue("Earlier analyzed scans", String(history.priorScanCount));
+    keyValue("Similar prior cases", String(history.similarOutcomeCount));
+    keyValue("Appeared expired", String(history.expiredCount));
+    keyValue("Possible print tampering", String(history.possibleTamperingCount));
+    keyValue("Passed approved checks", String(history.passedCount));
+    keyValue("Needed human review", String(history.humanReviewCount));
+    keyValue("Counted at", formatDate(history.asOf));
+    paragraph(
+      "Similar means the same screening outcome, not the same product. Historical outcome categories can overlap. These are automated scan classifications, not confirmed incidents or counterfeit findings.",
+      { size: 8 },
+    );
+  } else {
+    paragraph(
+      analysis.scan_history_error
+        ? `Historical case counts are unavailable: ${analysis.scan_history_error}`
+        : "No historical case counts were stored with this report.",
+    );
+  }
+
+  section("3", "Automated findings");
   if (analysis.findings.length === 0) {
     paragraph("No rule findings were returned.");
   }
@@ -115,7 +140,7 @@ export function createAnalysisPdf(analysis: AnalysisResult) {
   }
 
   const expiry = analysis.expiry_tampering;
-  section("3", "Expiry date and OCR interpretation");
+  section("4", "Expiry date and OCR interpretation");
   keyValue("Date candidate", expiry?.expiry_date_detected ?? "No date localized");
   keyValue("Localization method", normalize(expiry?.date_localization_method));
   keyValue("Date context", normalize(expiry?.date_context));
@@ -126,7 +151,7 @@ export function createAnalysisPdf(analysis: AnalysisResult) {
     paragraph(expiry.expiry_assessment.explanation);
   }
 
-  section("4", "Numbered human-review checklist");
+  section("5", "Numbered human-review checklist");
   const regions = expiry?.suspicious_print_regions ?? [];
   if (regions.length === 0) {
     paragraph("Review item 1: Inspect the printed date area on the original package and record whether any overwrite is visible.");
@@ -160,7 +185,7 @@ export function createAnalysisPdf(analysis: AnalysisResult) {
     expiry.reasons.forEach((reason, index) => paragraph(`${index + 1}. ${reason}`, { size: 8 }));
   }
 
-  section("5", "Printing style and character measurements");
+  section("6", "Printing style and character measurements");
   keyValue("Visual assessment", normalize(expiry?.visual_assessment));
   keyValue("Font consistency", normalize(expiry?.font_consistency.status));
   keyValue("Alignment consistency", normalize(expiry?.alignment_consistency.status));
@@ -217,7 +242,31 @@ export function createAnalysisPdf(analysis: AnalysisResult) {
     });
   }
 
-  section("6", "Highlighted image evidence");
+  section("7", "Original captured package photo");
+  if (sourcePhotoData) {
+    const imageProperties = pdf.getImageProperties(sourcePhotoData);
+    const imageHeight = Math.min(
+      105,
+      CONTENT_WIDTH * imageProperties.height / imageProperties.width,
+    );
+    ensureSpace(imageHeight + 8);
+    pdf.addImage(
+      sourcePhotoData,
+      "JPEG",
+      MARGIN,
+      y,
+      CONTENT_WIDTH,
+      imageHeight,
+      undefined,
+      "FAST",
+    );
+    y += imageHeight + 3;
+    paragraph("Original captured package image submitted for this scan. Compare the OCR text with the visible label.", { size: 8 });
+  } else {
+    paragraph("Original photo is unavailable from this report link. Open the authenticated scan history or paired laptop report to view it.");
+  }
+
+  section("8", "Highlighted image evidence");
   if (expiry?.heatmap_png_base64) {
     const imageData = `data:image/png;base64,${expiry.heatmap_png_base64}`;
     const imageProperties = pdf.getImageProperties(imageData);
@@ -242,12 +291,20 @@ export function createAnalysisPdf(analysis: AnalysisResult) {
     paragraph("No heatmap was produced because the date area could not be reliably localized.");
   }
 
-  section("7", "OCR text captured from the image");
+  section("9", "Structured OCR candidate fields");
+  if (analysis.fields.length) {
+    paragraph("These extracted values are candidates and must be checked against the package image.", { size: 8 });
+    analysis.fields.forEach((field) => keyValue(field.name, field.value));
+  } else {
+    paragraph("No labeled candidate fields could be extracted from the OCR text.");
+  }
+
+  section("10", "OCR text captured from the image");
   paragraph(analysis.ocr.text || "No text was returned by the OCR engine.", { size: 8 });
   keyValue("OCR processing", normalize(analysis.ocr.status));
   keyValue("Word-box localization", normalize(analysis.ocr.word_boxes_status));
 
-  section("8", "Reference comparison and reviewer record");
+  section("11", "Reference comparison and reviewer record");
   keyValue("Manufacturer reference", normalize(expiry?.reference_comparison.status));
   paragraph(
     expiry?.reference_comparison.reason
@@ -271,8 +328,34 @@ export function createAnalysisPdf(analysis: AnalysisResult) {
   return pdf;
 }
 
-export function downloadAnalysisPdf(analysis: AnalysisResult) {
-  const pdf = createAnalysisPdf(analysis);
+async function loadSourcePhotoAsJpeg(imageUrl: string): Promise<string> {
+  const response = await fetch(imageUrl);
+  if (!response.ok) throw new Error(`Could not load the original scan photo for the PDF (${response.status}).`);
+  const blob = await response.blob();
+  const objectUrl = URL.createObjectURL(blob);
+  try {
+    const image = new Image();
+    image.src = objectUrl;
+    await image.decode();
+    const maxDimension = 2200;
+    const scale = Math.min(1, maxDimension / Math.max(image.naturalWidth, image.naturalHeight));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("Could not prepare the original photo for the PDF.");
+    context.drawImage(image, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL("image/jpeg", 0.88);
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+export async function downloadAnalysisPdf(analysis: AnalysisResult, sourceImageUrl?: string) {
+  const sourcePhotoData = sourceImageUrl
+    ? await loadSourcePhotoAsJpeg(sourceImageUrl)
+    : undefined;
+  const pdf = createAnalysisPdf(analysis, sourcePhotoData);
   const safeId = analysis.scan_id.replace(/[^a-zA-Z0-9_-]/g, "_");
   pdf.save(`metricheck-review-${safeId}.pdf`);
 }

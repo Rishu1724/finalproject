@@ -39,9 +39,11 @@ legal-sources/
 ├── documents/
 │   ├── fssai-labelling-display-regulations.pdf
 │   ├── fssai-labelling-amendment-01.pdf
+│   ├── fssai-labelling-compendium-2026.pdf
 │   ├── legal-metrology-packaged-commodities-rules.pdf
 │   └── README.md
 ├── extracted-text/
+│   ├── fssai-labelling-compendium-2026.txt
 │   └── README.md
 ├── rule-drafts/
 │   ├── README.md
@@ -68,6 +70,11 @@ legal rule.
 6. Convert requirements into draft rules.
 7. Verify every draft against the original document.
 8. Add tests and approve the rule before activation.
+
+The Version IX FSSAI compendium is an official reference, not a legal
+instrument. Its provisions and effective dates must be checked against the
+relevant Gazette notifications; its cover states 1 July 2027 as the
+commencement date for the 2020 regulations.
 
 This repository is a compliance-screening aid, not an official certification
 or legal opinion.

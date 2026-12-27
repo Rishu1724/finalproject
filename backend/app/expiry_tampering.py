@@ -15,6 +15,8 @@ import cv2
 import numpy as np
 from PIL import Image, UnidentifiedImageError
 
+from .ocr import _rotated_box_to_source
+
 try:
     import pytesseract
 except ImportError:
@@ -25,6 +27,9 @@ REFERENCE_DIR = PROJECT_ROOT / "data" / "expiry_references"
 REFERENCE_MANIFEST = REFERENCE_DIR / "manifest.json"
 DATE_PATTERN = re.compile(
     r"(?<!\d)(?P<date>\d{1,2}\s*[./-]\s*\d{1,2}\s*[./-]\s*\d{2,4}|\d{1,2}\s*[./-]\s*\d{4})(?!\d)"
+)
+COMPACT_LABELLED_DATE_PATTERN = re.compile(
+    r"(?<!\d)(?P<day_month>\d{4})\s*[./-]?\s*(?P<year>\d{2,4})(?!\d)"
 )
 EXPIRY_LABEL_PATTERN = re.compile(
     r"\b(?:exp(?:iry|iration)?|use\s*by|best\s*before|best\s*by|consume\s*before)\b",
@@ -196,6 +201,16 @@ def _valid_calendar_date(year: int, month: int, day: int) -> bool:
         return False
 
 
+def _text_span_distance(first: tuple[int, int], second: tuple[int, int]) -> int:
+    return max(0, first[0] - second[1], second[0] - first[1])
+
+
+def _bbox_gap_squared(first: Sequence[int], second: Sequence[int]) -> int:
+    horizontal_gap = max(0, first[0] - second[2], second[0] - first[2])
+    vertical_gap = max(0, first[1] - second[3], second[1] - first[3])
+    return horizontal_gap * horizontal_gap + vertical_gap * vertical_gap
+
+
 def _assess_expiry_date(
     date_value: str | None,
     date_context: str | None,
@@ -305,6 +320,7 @@ def _candidate_from_lines(
     ocr_data: Mapping[str, Sequence[Any]] | None,
 ) -> dict[str, Any] | None:
     candidates: list[dict[str, Any]] = []
+    unpaired_label_boxes: list[list[int]] = []
     for tokens in _ocr_lines(ocr_data):
         line_parts: list[tuple[str, int, int]] = []
         line_text = ""
@@ -316,9 +332,23 @@ def _candidate_from_lines(
             line_text += token["text"]
             line_parts.append((token["text"], start, len(line_text)))
 
-        for match in DATE_PATTERN.finditer(line_text):
-            date_start, date_end = match.span("date")
-            date_value = re.sub(r"\s+", "", match.group("date"))
+        label_matches = list(EXPIRY_LABEL_PATTERN.finditer(line_text))
+        matches = [
+            (match, re.sub(r"\s+", "", match.group("date")))
+            for match in DATE_PATTERN.finditer(line_text)
+        ]
+        if label_matches:
+            for match in COMPACT_LABELLED_DATE_PATTERN.finditer(line_text):
+                day_month = match.group("day_month")
+                date_value = (
+                    f"{day_month[:2]}/{day_month[2:]}/{match.group('year')}"
+                )
+                if _is_valid_date(date_value):
+                    matches.append((match, date_value))
+
+        line_candidates: list[tuple[dict[str, Any], tuple[int, int]]] = []
+        for match, date_value in matches:
+            date_start, date_end = match.span()
             if not _is_valid_date(date_value):
                 continue
             matched_tokens = [
@@ -337,24 +367,81 @@ def _candidate_from_lines(
                 for token in matched_tokens
                 if token["confidence"] >= 0
             ]
-            candidates.append(
-                {
-                    "value": date_value,
-                    "line_text": line_text,
-                    "bbox": [left, top, right, bottom],
-                    "ocr_confidence": round(sum(confidences) / len(confidences), 1)
-                    if confidences
-                    else None,
-                    "context": (
-                        "expiry_labelled"
-                        if EXPIRY_LABEL_PATTERN.search(line_text)
-                        else "unlabelled_date_candidate"
-                    ),
-                    "date_localization_method": "original_ocr",
-                }
+            line_candidates.append(
+                (
+                    {
+                        "value": date_value,
+                        "line_text": line_text,
+                        "bbox": [left, top, right, bottom],
+                        "ocr_confidence": round(sum(confidences) / len(confidences), 1)
+                        if confidences
+                        else None,
+                        "context": "unlabelled_date_candidate",
+                        "date_localization_method": "original_ocr",
+                    },
+                    match.span(),
+                )
             )
 
+        for label_match in label_matches:
+            distances = [
+                _text_span_distance(label_match.span(), date_span)
+                for _, date_span in line_candidates
+            ]
+            if not distances:
+                continue
+            nearest_distance = min(distances)
+            nearest_indices = [
+                index for index, distance in enumerate(distances)
+                if distance == nearest_distance
+            ]
+            if nearest_distance <= 80 and len(nearest_indices) == 1:
+                line_candidates[nearest_indices[0]][0]["context"] = "expiry_labelled"
+
+        if label_matches and not any(
+            candidate["context"] == "expiry_labelled"
+            for candidate, _ in line_candidates
+        ):
+            unpaired_label_boxes.append(
+                [
+                    min(token["left"] for token in tokens),
+                    min(token["top"] for token in tokens),
+                    max(token["left"] + token["width"] for token in tokens),
+                    max(token["top"] + token["height"] for token in tokens),
+                ]
+            )
+        candidates.extend(candidate for candidate, _ in line_candidates)
+
     labelled = [candidate for candidate in candidates if candidate["context"] == "expiry_labelled"]
+    if not labelled and len(unpaired_label_boxes) == 1:
+        unlabelled = [
+            candidate
+            for candidate in candidates
+            if candidate["context"] == "unlabelled_date_candidate"
+        ]
+        distances = [
+            (_bbox_gap_squared(unpaired_label_boxes[0], candidate["bbox"]), candidate)
+            for candidate in unlabelled
+        ]
+        distances.sort(key=lambda item: item[0])
+        if distances:
+            nearest_distance, nearest_candidate = distances[0]
+            label_box = unpaired_label_boxes[0]
+            label_height = label_box[3] - label_box[1]
+            date_height = nearest_candidate["bbox"][3] - nearest_candidate["bbox"][1]
+            maximum_gap = max(40, 6 * max(label_height, date_height))
+            second_is_ambiguous = (
+                len(distances) > 1
+                and distances[1][0] - nearest_distance
+                < max(400, nearest_distance // 4)
+            )
+            if (
+                nearest_distance <= maximum_gap * maximum_gap
+                and not second_is_ambiguous
+            ):
+                nearest_candidate["context"] = "expiry_labelled"
+                labelled = [nearest_candidate]
+
     if len(labelled) == 1:
         return labelled[0]
     if not labelled and len(candidates) == 1:
@@ -526,6 +613,93 @@ def _localized_date_candidate(
         for candidate in found
     }
     return next(iter(unique.values())) if len(unique) == 1 else None
+
+
+def _localized_expiry_label_date_candidate(
+    image: Image.Image,
+) -> dict[str, Any] | None:
+    if pytesseract is None:
+        return None
+
+    source_width, source_height = image.size
+    for rotation in (0, 90, 180, 270):
+        oriented = image if rotation == 0 else image.rotate(rotation, expand=True)
+        rgb = np.asarray(oriented.convert("RGB"))
+        height, width = rgb.shape[:2]
+        scale = min(2.0, 2800.0 / max(width, height))
+        resized = cv2.resize(
+            cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY),
+            (max(1, round(width * scale)), max(1, round(height * scale))),
+            interpolation=cv2.INTER_CUBIC if scale > 1 else cv2.INTER_AREA,
+        )
+        enhanced = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(resized)
+        data = pytesseract.image_to_data(
+            enhanced,
+            config="--oem 3 --psm 6",
+            output_type=pytesseract.Output.DICT,
+        )
+
+        for line in _ocr_lines(data):
+            line_text = " ".join(token["text"] for token in line)
+            if not EXPIRY_LABEL_PATTERN.search(line_text):
+                continue
+            numeric_tokens = [
+                token
+                for token in line
+                if any(character.isdigit() for character in token["text"])
+            ]
+            if not numeric_tokens:
+                continue
+
+            line_left = min(token["left"] for token in line)
+            line_top = min(token["top"] for token in line)
+            line_right = max(token["left"] + token["width"] for token in line)
+            line_bottom = max(token["top"] + token["height"] for token in line)
+            line_height = max(1, round((line_bottom - line_top) / scale))
+            padding_x = max(35, round(line_height * 1.1))
+            padding_y = max(45, round(line_height * 1.4))
+            crop_box = (
+                max(0, round(line_left / scale) - padding_x),
+                max(0, round(line_top / scale) - padding_y),
+                min(oriented.width, round(line_right / scale) + padding_x),
+                min(oriented.height, round(line_bottom / scale) + padding_y),
+            )
+            if crop_box[2] <= crop_box[0] or crop_box[3] <= crop_box[1]:
+                continue
+
+            crop = oriented.crop(crop_box).convert("L")
+            enlarged_crop = cv2.resize(
+                np.asarray(crop),
+                None,
+                fx=3,
+                fy=3,
+                interpolation=cv2.INTER_CUBIC,
+            )
+            local_data = pytesseract.image_to_data(
+                enlarged_crop,
+                config="--oem 3 --psm 6",
+                output_type=pytesseract.Output.DICT,
+            )
+            candidate = _candidate_from_lines(local_data)
+            if candidate is None or candidate["context"] != "expiry_labelled":
+                continue
+
+            date_token = max(numeric_tokens, key=lambda token: token["left"])
+            oriented_box = [
+                round(date_token["left"] / scale),
+                round(date_token["top"] / scale),
+                round((date_token["left"] + date_token["width"]) / scale),
+                round((date_token["top"] + date_token["height"]) / scale),
+            ]
+            candidate["bbox"] = _rotated_box_to_source(
+                oriented_box,
+                rotation,
+                (source_width, source_height),
+            )
+            candidate["date_localization_method"] = "expiry_label_crop_ocr"
+            return candidate
+
+    return None
 
 
 def _parse_character_boxes(
@@ -1131,6 +1305,8 @@ def analyze_expiry_tampering(
     candidate = _candidate_from_lines(ocr_data)
     if candidate is None and not _has_valid_date_candidate(ocr_data):
         candidate = _localized_date_candidate(image, ocr_data)
+    if candidate is None or candidate["context"] != "expiry_labelled":
+        candidate = _localized_expiry_label_date_candidate(image) or candidate
     expiry_assessment = _assess_expiry_date(
         candidate["value"] if candidate else None,
         candidate["context"] if candidate else None,

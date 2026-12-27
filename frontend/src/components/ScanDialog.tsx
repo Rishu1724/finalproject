@@ -1,6 +1,16 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "./Icon";
-import { addScanStage, analyseScanWithBackend, createScanSession, loadDisplayName, saveScanAnalysis, type AnalysisResult, type ScanRecord } from "../lib/scanStore";
+import {
+  addScanHistorySummary,
+  addScanStage,
+  analyseScanWithBackend,
+  createScanSession,
+  getScanHistorySummary,
+  loadDisplayName,
+  saveScanAnalysis,
+  type AnalysisResult,
+  type ScanRecord,
+} from "../lib/scanStore";
 import { AnalysisReportDetails } from "./ReportLinkCard";
 
 export interface ScanDialogProps {
@@ -20,6 +30,16 @@ export function ScanDialog({ onClose, onScanSaved }: ScanDialogProps) {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [analysisResult, setAnalysisResult] = useState<AnalysisResult | null>(null);
   const displayNameEdited = useRef(false);
+  const imagePreviewUrl = useMemo(
+    () => image ? URL.createObjectURL(image) : null,
+    [image],
+  );
+
+  useEffect(() => {
+    return () => {
+      if (imagePreviewUrl) URL.revokeObjectURL(imagePreviewUrl);
+    };
+  }, [imagePreviewUrl]);
 
   useEffect(() => {
     let cancelled = false;
@@ -46,20 +66,25 @@ export function ScanDialog({ onClose, onScanSaved }: ScanDialogProps) {
     }
     window.localStorage.setItem("metricheck_display_name", normalizedDisplayName);
     setIsSubmitting(true);
-    setStatus("Uploading evidence...");
+    setStatus("Checking previous saved cases...");
     try {
-      const scanId = await createScanSession(image, panel);
+      const priorScanHistory = await getScanHistorySummary();
+      setStatus("Uploading evidence...");
+      const scan = await createScanSession(image, panel);
       setStatus("Checking image quality...");
-      await addScanStage(scanId, "quality_check", "Image quality checks are queued.");
+      await addScanStage(scan.id, "quality_check", "Image quality checks are queued.");
       setStatus("Reading label with OCR...");
-      const analysis = await analyseScanWithBackend(image, panel, productReferenceId);
+      const analysis = addScanHistorySummary(
+        await analyseScanWithBackend(image, panel, productReferenceId),
+        priorScanHistory,
+      );
       setAnalysisResult(analysis);
-      await saveScanAnalysis(scanId, analysis);
+      await saveScanAnalysis(scan.id, analysis);
       const nextStage = analysis.quality.status === "needs_retake" || analysis.review_required
         ? "action_needed"
         : "reconciling_evidence";
       onScanSaved({
-        id: scanId,
+        id: scan.id,
         panel,
         status: nextStage,
         analysisStatus: analysis.status,
@@ -71,14 +96,14 @@ export function ScanDialog({ onClose, onScanSaved }: ScanDialogProps) {
         createdAt: analysis.captured_at,
       });
       await addScanStage(
-        scanId,
+        scan.id,
         nextStage,
         analysis.findings[0]?.explanation ?? `Analysis status: ${analysis.status}.`,
       );
       setStatus(
-        analysis.status === "flagged"
-          ? "Potential rule discrepancy flagged and saved for human review."
-          : "Evidence and OCR results saved. Review the report before making a decision.",
+        analysis.ocr.status !== "completed"
+          ? `Scan saved, but OCR status is "${analysis.ocr.status}". Check the analysis API health before relying on extracted text.`
+          : `${analysis.product_assessment?.label ?? "Scan analyzed"} — see the report for the date reading and previous case counts.`,
       );
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "The scan could not be saved.");
@@ -137,7 +162,7 @@ export function ScanDialog({ onClose, onScanSaved }: ScanDialogProps) {
         <div className="quality-note"><Icon name="shield" size={16} /><span>Unreadable evidence becomes <b>Needs human review</b>, never an automatic violation.</span></div>
         {status && <p className="dialog-status">{status}</p>}
         <button className="button primary-button" disabled={!image || isSubmitting || analysisResult !== null} onClick={analyse} type="button"><Icon name="sparkles" size={16} /> {isSubmitting ? "Saving scan..." : analysisResult ? "Analysis saved" : "Analyse evidence"}</button>
-        {analysisResult && <AnalysisReportDetails analysis={analysisResult} />}
+        {analysisResult && <AnalysisReportDetails analysis={analysisResult} sourceImageUrl={imagePreviewUrl ?? undefined} />}
       </section>
     </div>
   );
