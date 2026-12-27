@@ -62,6 +62,7 @@ footer { display: flex; justify-content: space-between; max-width: 1180px; paddi
 .compare-pill-discrepancy { color: #a33330; background: #fde9e8; }
 .compare-pill-missing_package { color: #8c6318; background: #fff3da; }
 .compare-pill-not_provided { color: #7890a2; background: #eef3f7; }
+.expiry-measures dd.measure-value-raw { text-transform: none; }
 .product-assessment-expired { border-color: #edc4c1; border-left-color: #bd403c; background: #fff4f3; }
 .product-assessment-expired .eyebrow { color: #9e322e; }
 .product-assessment-possible_tampering { border-color: #f0cfa9; border-left-color: #c86420; background: #fff7ef; }

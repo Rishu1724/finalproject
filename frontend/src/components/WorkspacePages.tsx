@@ -489,10 +489,10 @@ export function RuleManagementPage() {
         </div>
         {error && <div className="inline-warning" role="alert">{error}</div>}
         <dl className="expiry-measures">
-          <div><dt>API endpoint</dt><dd>{apiBaseUrl}</dd></div>
-          <div><dt>API status</dt><dd>{health?.status ?? (loading ? "Checking…" : "Unknown")}</dd></div>
-          <div><dt>OCR runtime</dt><dd>{health?.ocr_runtime ?? (loading ? "Checking…" : "Unknown")}</dd></div>
-          <div><dt>Tesseract version</dt><dd>{health?.tesseract_version ?? "Unavailable"}</dd></div>
+          <div><dt>API endpoint</dt><dd className="measure-value-raw">{apiBaseUrl}</dd></div>
+          <div><dt>API status</dt><dd>{health?.status ?? (loading ? "Checking…" : "Unavailable")}</dd></div>
+          <div><dt>OCR runtime</dt><dd>{health?.ocr_runtime ?? (loading ? "Checking…" : "Unavailable")}</dd></div>
+          <div><dt>Tesseract version</dt><dd className="measure-value-raw">{health?.tesseract_version ?? (loading ? "Checking…" : "Unavailable")}</dd></div>
         </dl>
         {health?.ocr_error && <small className="report-error">{health.ocr_error}</small>}
       </section>
@@ -588,7 +588,7 @@ export function SettingsPage({
         </div>
         {savedNote && <p className="phone-pairing-success">{savedNote}</p>}
         <dl className="expiry-measures" style={{ marginTop: 16 }}>
-          <div><dt>Analysis API</dt><dd>{apiBaseUrl}</dd></div>
+          <div><dt>Analysis API</dt><dd className="measure-value-raw">{apiBaseUrl}</dd></div>
           <div><dt>Paired phone</dt><dd>{pairing ? `${pairing.code} (${pairing.phoneConnected ? "Connected" : "Waiting"})` : "Not paired"}</dd></div>
         </dl>
         {pairing && (
