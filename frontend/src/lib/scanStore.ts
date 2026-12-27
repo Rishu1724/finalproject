@@ -524,14 +524,15 @@ export async function createScanSession(file: File, panel: string) {
   const userId = await ensureAnonymousUser(client);
   const displayName = window.localStorage.getItem("metricheck_display_name")?.trim() ?? "";
   if (displayName.length < 2) throw new Error("Enter your real name before uploading a scan.");
-  await saveDisplayName(client, userId, displayName);
-
   const scanId = createScanId();
   const safeFileName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_") || "package-image";
   const imagePath = `${userId}/${scanId}/${safeFileName}`;
-  const { error: uploadError } = await client.storage
-    .from(STORAGE_BUCKET)
-    .upload(imagePath, file, { contentType: file.type, upsert: false });
+  const [, { error: uploadError }] = await Promise.all([
+    saveDisplayName(client, userId, displayName),
+    client.storage
+      .from(STORAGE_BUCKET)
+      .upload(imagePath, file, { contentType: file.type, upsert: false }),
+  ]);
   if (uploadError) throw new Error(`Could not store the image: ${uploadError.message}`);
 
   const { error: scanError } = await client.from("scans").insert({
@@ -651,8 +652,8 @@ export async function saveSharedReportReview(
   };
 }
 
-export async function compressImageForUpload(file: File, maxDimension = 1600): Promise<File> {
-  if (!file.type.startsWith("image/") || file.size <= 350 * 1024) {
+export async function compressImageForUpload(file: File, maxDimension = 1280): Promise<File> {
+  if (!file.type.startsWith("image/") || file.size <= 180 * 1024) {
     return file;
   }
   try {
@@ -676,7 +677,7 @@ export async function compressImageForUpload(file: File, maxDimension = 1600): P
       if (!context) return file;
       context.drawImage(img, 0, 0, targetWidth, targetHeight);
       const blob = await new Promise<Blob | null>((resolve) => {
-        canvas.toBlob(resolve, "image/jpeg", 0.85);
+        canvas.toBlob(resolve, "image/jpeg", 0.8);
       });
       if (!blob || blob.size >= file.size) return file;
       const baseName = file.name.replace(/\.[^.]+$/, "") || "package-image";

@@ -2,6 +2,7 @@ FROM python:3.11-slim
 
 ENV PYTHONUNBUFFERED=1
 ENV TESSERACT_CMD=tesseract
+ENV OMP_THREAD_LIMIT=1
 
 RUN apt-get update \
     && apt-get install --no-install-recommends -y tesseract-ocr \

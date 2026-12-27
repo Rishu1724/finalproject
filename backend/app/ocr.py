@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 import math
 import os
@@ -27,6 +28,7 @@ class OCRResult:
 
 
 def _configure_tesseract() -> None:
+    os.environ.setdefault("OMP_THREAD_LIMIT", "1")
     if pytesseract is None:
         return
     configured_command = os.getenv("TESSERACT_CMD")
@@ -162,9 +164,7 @@ def _candidate_score(data: dict[str, list[Any]], text: str) -> float:
     return base_score
 
 
-def _is_strong_label_match(data: dict[str, list[Any]], text: str) -> bool:
-    if not text:
-        return False
+def _word_stats(data: dict[str, list[Any]]) -> tuple[int, float]:
     confidences: list[float] = []
     for token, value in zip(data.get("text", []), data.get("conf", [])):
         if len("".join(character for character in str(token) if character.isalnum())) < 2:
@@ -175,20 +175,29 @@ def _is_strong_label_match(data: dict[str, list[Any]], text: str) -> bool:
             continue
         if confidence >= 0:
             confidences.append(confidence)
-    if len(confidences) < 6:
+    if not confidences:
+        return 0, 0.0
+    return len(confidences), sum(confidences) / len(confidences)
+
+
+def _is_strong_label_match(data: dict[str, list[Any]], text: str) -> bool:
+    if not text:
         return False
-    mean_confidence = sum(confidences) / len(confidences)
+    word_count, mean_confidence = _word_stats(data)
+    if word_count < 4:
+        return False
     keyword_hits = len(LABEL_KEYWORD_PATTERN.findall(text))
-    return mean_confidence >= 76.0 and keyword_hits >= 2
+    return (word_count >= 5 and mean_confidence >= 68.0) or (
+        keyword_hits >= 1 and mean_confidence >= 62.0
+    )
 
 
-def _ocr_variants(image: Image.Image) -> list[tuple[Image.Image, float, str, int]]:
-    variants: list[tuple[Image.Image, float, str, int]] = []
+def _ocr_variants(image: Image.Image) -> Iterator[tuple[Image.Image, float, str, int]]:
     for rotation in (0, 90, 180, 270):
         oriented = image if rotation == 0 else image.rotate(rotation, expand=True)
         rgb = np.asarray(oriented.convert("RGB"))
         height, width = rgb.shape[:2]
-        scale = min(2.0, 1600.0 / max(width, height))
+        scale = min(2.0, 1280.0 / max(width, height))
         resized_width = max(1, round(width * scale))
         resized_height = max(1, round(height * scale))
         gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
@@ -199,25 +208,17 @@ def _ocr_variants(image: Image.Image) -> list[tuple[Image.Image, float, str, int
             (resized_width, resized_height),
             interpolation=cv2.INTER_CUBIC if scale > 1 else cv2.INTER_AREA,
         )
-        denoised = cv2.GaussianBlur(enlarged, (3, 3), 0)
+        denoised = cv2.medianBlur(enlarged, 3)
         enhanced = cv2.createCLAHE(clipLimit=2.2, tileGridSize=(8, 8)).apply(denoised)
-        block_size = max(15, (min(resized_width, resized_height) // 24) | 1)
-        thresholded = cv2.adaptiveThreshold(
+        thresholded = cv2.threshold(
             enhanced,
+            0,
             255,
-            cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
-            cv2.THRESH_BINARY,
-            min(51, block_size),
-            11,
-        )
-        variants.extend(
-            (
-                (oriented.convert("RGB"), 1.0, "--oem 3 --psm 11", rotation),
-                (Image.fromarray(enhanced), scale, "--oem 3 --psm 6", rotation),
-                (Image.fromarray(thresholded), scale, "--oem 3 --psm 11", rotation),
-            )
-        )
-    return variants
+            cv2.THRESH_BINARY + cv2.THRESH_OTSU,
+        )[1]
+        yield (oriented.convert("RGB"), 1.0, "--oem 3 --psm 11", rotation)
+        yield (Image.fromarray(enhanced), scale, "--oem 3 --psm 6", rotation)
+        yield (Image.fromarray(thresholded), scale, "--oem 3 --psm 11", rotation)
 
 
 def recognize_label(image: Image.Image) -> OCRResult:
@@ -234,7 +235,13 @@ def recognize_label(image: Image.Image) -> OCRResult:
     _configure_tesseract()
     best: tuple[float, str, dict[str, list[Any]]] | None = None
     tesseract_errors: list[str] = []
+    last_rotation = 0
     for variant, scale, config, rotation in _ocr_variants(image):
+        if rotation != last_rotation and best is not None:
+            best_words, best_conf = _word_stats(best[2])
+            if best_words >= 5 and best_conf >= 55.0:
+                break
+        last_rotation = rotation
         try:
             raw_data = pytesseract.image_to_data(
                 variant,

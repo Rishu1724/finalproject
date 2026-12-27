@@ -666,6 +666,69 @@ def _localized_date_candidate(
     return next(iter(unique.values())) if len(unique) == 1 else None
 
 
+def _crop_expiry_label_from_ocr_data(
+    image: Image.Image,
+    ocr_data: Mapping[str, Sequence[Any]] | None,
+) -> dict[str, Any] | None:
+    if pytesseract is None or not ocr_data:
+        return None
+    for line in _ocr_lines(ocr_data):
+        line_text = " ".join(token["text"] for token in line)
+        if not EXPIRY_LABEL_PATTERN.search(line_text):
+            continue
+        numeric_tokens = [
+            token
+            for token in line
+            if any(character.isdigit() for character in token["text"])
+        ]
+        if not numeric_tokens:
+            continue
+        line_left = min(token["left"] for token in line)
+        line_top = min(token["top"] for token in line)
+        line_right = max(token["left"] + token["width"] for token in line)
+        line_bottom = max(token["top"] + token["height"] for token in line)
+        line_height = max(1, line_bottom - line_top)
+        padding_x = max(35, round(line_height * 1.1))
+        padding_y = max(45, round(line_height * 1.4))
+        crop_box = (
+            max(0, line_left - padding_x),
+            max(0, line_top - padding_y),
+            min(image.width, line_right + padding_x),
+            min(image.height, line_bottom + padding_y),
+        )
+        if crop_box[2] <= crop_box[0] or crop_box[3] <= crop_box[1]:
+            continue
+        crop = image.crop(crop_box).convert("L")
+        enlarged_crop = cv2.resize(
+            np.asarray(crop),
+            None,
+            fx=3,
+            fy=3,
+            interpolation=cv2.INTER_CUBIC,
+        )
+        try:
+            local_data = pytesseract.image_to_data(
+                enlarged_crop,
+                config="--oem 3 --psm 6",
+                output_type=pytesseract.Output.DICT,
+            )
+        except (pytesseract.TesseractNotFoundError, pytesseract.TesseractError, OSError):
+            return None
+        candidate = _candidate_from_lines(local_data)
+        if candidate is None or candidate["context"] != "expiry_labelled":
+            continue
+        date_token = max(numeric_tokens, key=lambda token: token["left"])
+        candidate["bbox"] = [
+            date_token["left"],
+            date_token["top"],
+            date_token["left"] + date_token["width"],
+            date_token["top"] + date_token["height"],
+        ]
+        candidate["date_localization_method"] = "expiry_label_crop_ocr"
+        return candidate
+    return None
+
+
 def _localized_expiry_label_date_candidate(
     image: Image.Image,
 ) -> dict[str, Any] | None:
@@ -1367,7 +1430,11 @@ def analyze_expiry_tampering(
         if candidate is None and not _has_valid_date_candidate(ocr_data):
             candidate = _localized_date_candidate(image, ocr_data)
         if candidate is None or candidate["context"] != "expiry_labelled":
-            candidate = _localized_expiry_label_date_candidate(image) or candidate
+            crop_candidate = _crop_expiry_label_from_ocr_data(image, ocr_data)
+            if crop_candidate is not None:
+                candidate = crop_candidate
+            elif len(_ocr_lines(ocr_data)) < 3:
+                candidate = _localized_expiry_label_date_candidate(image) or candidate
     expiry_assessment = _assess_expiry_date(
         candidate["value"] if candidate else None,
         candidate["context"] if candidate else None,

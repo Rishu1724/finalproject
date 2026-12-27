@@ -173,6 +173,7 @@ export function PhoneScanApp({ onDesktopView }: PhoneScanAppProps) {
 
   function handlePhoto(event: ChangeEvent<HTMLInputElement>) {
     const selected = event.target.files?.[0] ?? null;
+    if (selected) warmUpAnalysisApi();
     setImage(selected);
     setReportCode("");
     setAnalysisResult(null);
