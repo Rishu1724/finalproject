@@ -222,7 +222,11 @@ export function PhoneScanApp({ onDesktopView }: PhoneScanAppProps) {
                 if (nextCode !== pairingCode) autoConnectCode.current = "";
                 setPairingCode(nextCode);
                 setPairingConnected(false);
-                setPairingStatus("Code changed. Connect again to share scans with the laptop.");
+                setPairingStatus(
+                  nextCode
+                    ? "Code changed. Connect again to share scans with the laptop."
+                    : "",
+                );
                 localStorage.removeItem("metricheck_phone_pairing_code");
               }}
               placeholder="Enter laptop code to connect automatically"

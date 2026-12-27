@@ -307,10 +307,13 @@ export function ReportLinkCard({ onOpenScan }: ReportLinkCardProps) {
     };
   }, []);
 
+  const pairingCode = pairing?.code ?? "";
+  const pairingId = pairing?.pairingId ?? "";
+
   useEffect(() => {
-    if (!pairing) return;
+    if (!pairingCode || !pairingId) return;
     return subscribeToPairedReports(
-      pairing.code,
+      pairingCode,
       setPairedReports,
       (reason) => {
         setPairingError(reason.message);
@@ -320,9 +323,23 @@ export function ReportLinkCard({ onOpenScan }: ReportLinkCardProps) {
           setPairing(null);
         }
       },
-      setPairing,
+      (updatedPairing) => {
+        setPairing((current) => {
+          if (!updatedPairing) return null;
+          if (
+            current
+            && current.pairingId === updatedPairing.pairingId
+            && current.code === updatedPairing.code
+            && current.expiresAt === updatedPairing.expiresAt
+            && current.phoneConnected === updatedPairing.phoneConnected
+          ) {
+            return current;
+          }
+          return updatedPairing;
+        });
+      },
     );
-  }, [pairing]);
+  }, [pairingCode, pairingId]);
 
   async function startPairing() {
     setPairingBusy(true);

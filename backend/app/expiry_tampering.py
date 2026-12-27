@@ -1156,7 +1156,6 @@ def _analyze_region(
             "median_background_texture_stddev": round(median_texture, 2) if median_texture is not None else None,
             "laplacian_variance": round(blur_measure, 2),
         },
-        "suspicious_characters": suspicious_characters,
         "suspicious_print_regions": suspicious_print_regions,
         "heatmap_png_base64": heatmap,
         "anomaly_count": anomaly_count,

@@ -628,7 +628,9 @@ export async function analyseScanWithBackend(
   if (productReferenceId.trim()) {
     formData.append("product_reference_id", productReferenceId.trim());
   }
-  const apiBaseUrl = import.meta.env.VITE_API_BASE_URL ?? `http://${window.location.hostname}:8000`;
+  const apiBaseUrl = (import.meta.env.VITE_API_BASE_URL ?? `http://${window.location.hostname}:8000`)
+    .trim()
+    .replace(/\/+$/, "");
   let response: Response;
   try {
     response = await fetch(`${apiBaseUrl}/api/v1/scans/analyze`, {
@@ -770,6 +772,11 @@ async function mapPairedSharedReport(
   return { ...report, imageUrl: data.signedUrl };
 }
 
+function firstRpcRow<T>(data: unknown): T | null {
+  if (Array.isArray(data)) return (data[0] as T | undefined) ?? null;
+  return data && typeof data === "object" ? (data as T) : null;
+}
+
 async function resolveScanPairingWithClient(
   client: SupabaseClient,
   code: string,
@@ -778,8 +785,8 @@ async function resolveScanPairingWithClient(
     requested_code: code.trim().toUpperCase(),
   });
   if (error) throw new Error(`Could not connect to the laptop pairing: ${error.message}`);
-  const pairing = (data as ScanPairingRow[] | null)?.[0];
-  return pairing
+  const pairing = firstRpcRow<ScanPairingRow>(data);
+  return pairing?.pairing_id
     ? {
       pairingId: pairing.pairing_id,
       code: code.trim().toUpperCase(),
@@ -802,8 +809,8 @@ export async function connectPhoneToScanPairing(code: string): Promise<ScanPairi
     requested_code: code.trim().toUpperCase(),
   });
   if (error) throw new Error(`Could not permanently pair this phone: ${error.message}`);
-  const pairing = (data as ScanPairingRow[] | null)?.[0];
-  return pairing
+  const pairing = firstRpcRow<ScanPairingRow>(data);
+  return pairing?.pairing_id
     ? {
       pairingId: pairing.pairing_id,
       code: pairing.pairing_code ?? code.trim().toUpperCase(),
@@ -827,11 +834,11 @@ export async function getMyScanPairing(): Promise<ScanPairing | null> {
   await ensureAnonymousUser(client);
   const { data, error } = await client.rpc("get_my_scan_pairing");
   if (error) throw new Error(`Could not restore the permanent laptop pairing: ${error.message}`);
-  const pairing = (data as ScanPairingRow[] | null)?.[0];
-  return pairing
+  const pairing = firstRpcRow<ScanPairingRow>(data);
+  return pairing?.pairing_id && pairing.pairing_code
     ? {
       pairingId: pairing.pairing_id,
-      code: pairing.pairing_code ?? "",
+      code: pairing.pairing_code,
       expiresAt: pairing.expires_at,
       phoneConnected: pairing.phone_connected ?? false,
     }
@@ -846,8 +853,12 @@ export async function createScanPairing(): Promise<ScanPairing> {
     requested_code: code,
   });
   if (error) throw new Error(`Could not create a phone pairing code: ${error.message}`);
-  const pairing = (data as ScanPairingRow[] | null)?.[0];
-  if (!pairing?.pairing_code) throw new Error("Supabase did not confirm the permanent device pairing.");
+  const pairing = firstRpcRow<ScanPairingRow>(data);
+  if (!pairing?.pairing_id || !pairing.pairing_code) {
+    throw new Error(
+      "Supabase did not confirm the permanent device pairing. Re-run the latest supabase/schema.sql in your Supabase SQL Editor and try again.",
+    );
+  }
   return {
     pairingId: pairing.pairing_id,
     code: pairing.pairing_code,

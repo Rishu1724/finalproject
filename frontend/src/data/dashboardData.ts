@@ -12,7 +12,7 @@ export const navigation = [
 export const sourceCards = [
   {
     title: "FSSAI Labelling & Display",
-    detail: "3 official documents preserved",
+    detail: "4 official documents preserved",
     status: "Pending verification",
     tone: "amber",
   },

@@ -214,8 +214,8 @@ prototype; it is not yet an automated food-label compliance checker.
 - **Dashboard shell:** responsive dashboard layout, sidebar navigation,
   source-readiness cards, scan metrics, latest evidence session, and a phone
   pairing/report bridge. Navigation entries for Results, Listing Comparison,
-  History, Reports, Human Review, and Rule Management currently show
-  explanatory placeholder screens; they are not complete modules.
+  Reports, and Rule Management currently show explanatory placeholder screens;
+  they are not complete modules. Scan History and Human Review are active pages.
 - **Phone capture:** open `/?mode=phone` to enter a display name, choose a
   package panel, take a camera photo or select one from the device, preview it,
   and submit an analysis report.
@@ -546,6 +546,8 @@ the review columns and report-review RPC used by the new human-review screens.
 ## Change record
 
 | Date | Change | Reason | Files | Verification |
+| --- | --- | --- | --- | --- |
+| 2026-12-28 | Fixed the broken `scan_events` RLS policy in `supabase/schema.sql` (moving the `shared_reports.image_path` check to `shared_reports`), made pairing/history RPC migrations safely droppable/recreatable with unambiguous `return query` rows, fixed the `ReportLinkCard` pairing `useEffect` reconnect loop, hardened pairing RPC response checks and API base URL normalization, cleared empty phone pairing status text, removed a duplicate dict key in `expiry_tampering.py`, and synced FSSAI document count/README notes. | Clicking "Create permanent phone pairing" failed with `"Supabase did not confirm the permanent device pairing."` because `supabase/schema.sql` aborted at the invalid `scan_events` policy referencing `shared_reports` before updating `create_scan_pairing`, and `ReportLinkCard` re-subscribed on every `pairing` object identity change. | `supabase/schema.sql`, `frontend/src/lib/scanStore.ts`, `frontend/src/components/ReportLinkCard.tsx`, `frontend/src/components/PhoneScanApp.tsx`, `frontend/src/data/dashboardData.ts`, `backend/app/expiry_tampering.py`, `README.md` | Backend tests (38/38), frontend TypeScript/Vite production build, and `git diff --check` passed. The updated `supabase/schema.sql` still needs to be executed in the remote Supabase SQL Editor to update live RPCs and policies. |
 | --- | --- | --- | --- | --- |
 | 2026-12-28 | Linked expiry labels to the nearest date when OCR grouped multiple dates on one line or split the label across lines, and expanded OCR candidate extraction to tolerate punctuation and reversed date-label order. | The uploaded report contained full OCR text including a use-by date, but the analyzer left expiry and label fields blank because OCR line grouping did not preserve the expected label order. | `backend/app/expiry_tampering.py`, `backend/app/label_fields.py`, `backend/tests/test_expiry_tampering.py`, `backend/tests/test_label_fields.py`, `backend/README.md`, `README.md` | Targeted expiry and label-field regression tests and `git diff --check` passed. |
 | 2026-12-28 | Downloaded and archived the official FSSAI Labelling and Display Version IX compendium, recorded its URL and SHA-256, and generated searchable extracted text. Kept all rules inactive pending verification against Gazette notifications and effective dates. | Obtain the current official source without misrepresenting an FSSAI compendium as binding law or activating unreviewed interpretations. | `legal-sources/source-manifest.json`, `legal-sources/documents/fssai-labelling-compendium-2026.pdf`, `legal-sources/documents/README.md`, `legal-sources/extracted-text/fssai-labelling-compendium-2026.txt`, `legal-sources/extracted-text/README.md`, `legal-sources/README.md`, `README.md` | Official URL downloaded successfully; SHA-256 recorded; PDF identified as 44 pages; 73,192 text characters extracted; cover commencement date (2027-07-01) recorded; no rules activated. |

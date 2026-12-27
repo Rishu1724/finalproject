@@ -241,15 +241,6 @@ create policy "Users create events for their own scans"
       select 1 from public.scans
       where scans.id = scan_id and scans.owner_uid = (select auth.uid())
     )
-    and (
-      shared_reports.image_path is null
-      or exists (
-        select 1 from public.scans
-        where scans.id = shared_reports.scan_id
-          and scans.owner_uid = (select auth.uid())
-          and scans.image_path = shared_reports.image_path
-      )
-    )
   );
 
 drop policy if exists "Users read their own shared reports" on public.shared_reports;
@@ -282,7 +273,16 @@ create policy "Users create their own shared reports"
     owner_uid = (select auth.uid())
     and exists (
       select 1 from public.scans
-      where scans.id = scan_id and scans.owner_uid = (select auth.uid())
+      where scans.id = shared_reports.scan_id and scans.owner_uid = (select auth.uid())
+    )
+    and (
+      shared_reports.image_path is null
+      or exists (
+        select 1 from public.scans
+        where scans.id = shared_reports.scan_id
+          and scans.owner_uid = (select auth.uid())
+          and scans.image_path = shared_reports.image_path
+      )
     )
     and (
       pairing_id is null
@@ -305,6 +305,7 @@ set search_path = ''
 as $$
 declare
   normalized_code text := upper(btrim(coalesce(requested_code, '')));
+  existing_pairing public.scan_pairings%rowtype;
 begin
   if auth.uid() is null then
     raise exception 'Authentication is required to pair devices.';
@@ -320,27 +321,38 @@ begin
     and pairings.expires_at is not null
     and pairings.expires_at <= now();
 
-  select pairings.id, pairings.code, pairings.expires_at, pairings.phone_uid is not null
-  into pairing_id, pairing_code, expires_at, phone_connected
+  select pairings.*
+  into existing_pairing
   from public.scan_pairings as pairings
   where pairings.owner_uid = auth.uid()
-    and pairings.revoked_at is null;
+    and pairings.revoked_at is null
+    and (pairings.expires_at is null or pairings.expires_at > now())
+  limit 1;
+
   if found then
-    return next;
+    return query select
+      existing_pairing.id,
+      existing_pairing.code,
+      existing_pairing.expires_at,
+      existing_pairing.phone_uid is not null;
     return;
   end if;
 
   insert into public.scan_pairings (owner_uid, code, expires_at)
   values (auth.uid(), normalized_code, null)
-  returning id, scan_pairings.code, scan_pairings.expires_at
-  into pairing_id, pairing_code, expires_at;
-  phone_connected := false;
+  returning *
+  into existing_pairing;
 
-  return next;
+  return query select
+    existing_pairing.id,
+    existing_pairing.code,
+    existing_pairing.expires_at,
+    existing_pairing.phone_uid is not null;
 end;
 $$;
 
-create or replace function public.get_my_scan_pairing()
+drop function if exists public.get_my_scan_pairing();
+create function public.get_my_scan_pairing()
 returns table (
   pairing_id uuid,
   pairing_code text,
@@ -360,7 +372,8 @@ as $$
   limit 1;
 $$;
 
-create or replace function public.connect_phone_to_scan_pairing(requested_code text)
+drop function if exists public.connect_phone_to_scan_pairing(text);
+create function public.connect_phone_to_scan_pairing(requested_code text)
 returns table (pairing_id uuid, pairing_code text, expires_at timestamptz)
 language plpgsql
 security definer
@@ -407,9 +420,13 @@ begin
   update public.scan_pairings as pairings
   set phone_uid = auth.uid()
   where pairings.id = target_pairing.id
-  returning pairings.id, pairings.code, pairings.expires_at
-  into pairing_id, pairing_code, expires_at;
-  return next;
+  returning *
+  into target_pairing;
+
+  return query select
+    target_pairing.id,
+    target_pairing.code,
+    target_pairing.expires_at;
 end;
 $$;
 
@@ -433,7 +450,8 @@ as $$
   limit 1;
 $$;
 
-create or replace function public.disconnect_phone_from_scan_pairing(requested_code text)
+drop function if exists public.disconnect_phone_from_scan_pairing(text);
+create function public.disconnect_phone_from_scan_pairing(requested_code text)
 returns void
 language plpgsql
 security definer
@@ -456,7 +474,8 @@ begin
 end;
 $$;
 
-create or replace function public.revoke_scan_pairing(requested_code text)
+drop function if exists public.revoke_scan_pairing(text);
+create function public.revoke_scan_pairing(requested_code text)
 returns void
 language plpgsql
 security definer
@@ -492,7 +511,8 @@ grant execute on function public.disconnect_phone_from_scan_pairing(text) to aut
 revoke all on function public.revoke_scan_pairing(text) from public, anon;
 grant execute on function public.revoke_scan_pairing(text) to authenticated;
 
-create or replace function public.get_scan_history_summary()
+drop function if exists public.get_scan_history_summary();
+create function public.get_scan_history_summary()
 returns table (
   total_scans bigint,
   expired_scans bigint,
