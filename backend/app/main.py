@@ -500,10 +500,11 @@ async def analyze_scan(
             image=image_data,
             ocr_data=ocr_data,
             quality_issues=quality_issues,
-            ocr_localization_error=ocr_word_boxes_error,
+            ocr_localization_error=ocr_error or ocr_word_boxes_error,
             product_reference_id=product_reference_id.strip() if product_reference_id else None,
             reference_image=reference_image,
             reference_metadata=reference_metadata,
+            ocr_available=(ocr_status != "runtime_not_installed"),
         )
     except TESSERACT_ERRORS + (OSError,) as error:
         raise HTTPException(

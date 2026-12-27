@@ -119,6 +119,10 @@ export function ScanDialog({ onClose, onScanSaved }: ScanDialogProps) {
         <div className="dialog-kicker"><Icon name="camera" size={14} /> PHONE SCAN / INDIA</div>
         <h2 id="scan-title">Start a new product scan</h2>
         <p className="dialog-copy">Capture each label panel clearly. MetriCheck checks evidence quality before it applies approved government rules.</p>
+        <div className="dialog-phone-hint">
+          <span>Scanning from your phone to send reports to your laptop?</span>
+          <a href={`${window.location.pathname}?mode=phone`}>Switch to Phone Scanner</a>
+        </div>
         <label className="field-label reference-id-label" htmlFor="scan-display-name">Your name (required)</label>
         <input
           autoComplete="name"

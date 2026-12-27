@@ -258,6 +258,43 @@ class ApprovedRuleEvaluationTests(unittest.TestCase):
             any(finding["kind"] == "expiry_date" for finding in response["findings"])
         )
 
+    def test_missing_tesseract_returns_review_report_instead_of_500(self) -> None:
+        image_buffer = BytesIO()
+        Image.new("RGB", (1200, 900), (220, 220, 220)).save(image_buffer, format="PNG")
+        image_buffer.seek(0)
+        upload = UploadFile(
+            filename="label.png",
+            file=image_buffer,
+            headers={"content-type": "image/png"},
+        )
+
+        with patch.object(main, "load_active_rules", return_value=[]), patch.object(
+            main,
+            "recognize_label",
+            return_value=OCRResult(
+                "",
+                None,
+                "runtime_not_installed",
+                "The Tesseract executable could not be started.",
+                "unavailable",
+                None,
+            ),
+        ), patch(
+            "backend.app.expiry_tampering.pytesseract.image_to_data",
+            side_effect=OSError("tesseract is not installed"),
+        ):
+            response = asyncio.run(
+                main.analyze_scan(upload, "Front panel", "packaged_food", None)
+            )
+
+        self.assertEqual(response["status"], "needs_human_review")
+        self.assertTrue(response["review_required"])
+        self.assertEqual(response["ocr"]["status"], "runtime_not_installed")
+        self.assertEqual(
+            response["expiry_tampering"]["status"],
+            "manual_verification_required",
+        )
+
     def test_health_reports_when_tesseract_is_unavailable(self) -> None:
         with patch.object(
             main,

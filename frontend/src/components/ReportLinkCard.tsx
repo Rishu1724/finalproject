@@ -284,6 +284,21 @@ export function ReportLinkCard({ onOpenScan }: ReportLinkCardProps) {
   const [pairedReports, setPairedReports] = useState<SharedReport[]>([]);
   const [pairingBusy, setPairingBusy] = useState(false);
   const [pairingError, setPairingError] = useState("");
+  const [copiedTarget, setCopiedTarget] = useState<"" | "code" | "link">("");
+
+  const phoneScannerUrl = pairing
+    ? `${window.location.origin}${window.location.pathname}?mode=phone&pair=${encodeURIComponent(pairing.code)}`
+    : "";
+
+  async function copyText(text: string, target: "code" | "link") {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedTarget(target);
+      window.setTimeout(() => setCopiedTarget(""), 2000);
+    } catch {
+      setPairingError("Could not copy automatically. Select and copy the text manually.");
+    }
+  }
 
   useEffect(() => {
     let cancelled = false;
@@ -410,6 +425,21 @@ export function ReportLinkCard({ onOpenScan }: ReportLinkCardProps) {
             {pairing.expiresAt ? ` · EXPIRES ${new Date(pairing.expiresAt).toLocaleString()}` : ""}
           </span>
           <strong>{pairing.code}</strong>
+          <div className="pairing-actions">
+            <button className="button outline-button" onClick={() => void copyText(pairing.code, "code")} type="button">
+              {copiedTarget === "code" ? "Code copied" : "Copy code"}
+            </button>
+            <button className="button primary-button" onClick={() => void copyText(phoneScannerUrl, "link")} type="button">
+              {copiedTarget === "link" ? "Phone link copied" : "Copy phone scanner link"}
+            </button>
+            <a className="button outline-button" href={phoneScannerUrl}>
+              Open phone scanner
+            </a>
+          </div>
+          <div className="pairing-link-box">
+            <small>Open this link on your phone (it opens Phone Scanner and connects to this laptop automatically):</small>
+            <code>{phoneScannerUrl}</code>
+          </div>
           <button className="text-button" disabled={pairingBusy} onClick={() => void endPairing()} type="button">
             {pairingBusy ? "Ending session…" : "End phone session"}
           </button>
@@ -424,7 +454,13 @@ export function ReportLinkCard({ onOpenScan }: ReportLinkCardProps) {
         <div className="paired-reports">
           <h3>Phone scans · {pairedReports.length}</h3>
           {pairedReports.length === 0
-            ? <p>Connected. New phone scans will appear here automatically.</p>
+            ? (
+              <p>
+                {pairing.phoneConnected
+                  ? "Connected. New phone scans will appear here automatically."
+                  : "Waiting for your phone to connect. Open the phone scanner link above on your phone — once connected, new scans will appear here automatically."}
+              </p>
+            )
             : pairedReports.map((pairedReport) => (
               <div className="shared-report" key={pairedReport.id}>
                 <div className="report-summary">

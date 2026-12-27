@@ -17,15 +17,24 @@ export interface PhoneScanAppProps {
 }
 
 export function PhoneScanApp({ onDesktopView }: PhoneScanAppProps) {
+  const initialPairFromUrl = useMemo(() => {
+    const raw = new URLSearchParams(window.location.search).get("pair")?.trim().toUpperCase() ?? "";
+    return /^[A-HJ-NP-Z2-9]{12}$/.test(raw) ? raw : "";
+  }, []);
   const [image, setImage] = useState<File | null>(null);
   const [panel, setPanel] = useState("Front panel");
   const [productReferenceId, setProductReferenceId] = useState("");
   const [reportCode, setReportCode] = useState("");
-  const [pairingCode, setPairingCode] = useState(() => localStorage.getItem("metricheck_phone_pairing_code") ?? "");
-  const [pairingConnected, setPairingConnected] = useState(false);
-  const [pairingStatus, setPairingStatus] = useState(() =>
-    localStorage.getItem("metricheck_phone_pairing_code") ? "Checking the saved laptop session..." : "",
+  const [pairingCode, setPairingCode] = useState(
+    () => initialPairFromUrl || localStorage.getItem("metricheck_phone_pairing_code") || "",
   );
+  const [pairingConnected, setPairingConnected] = useState(false);
+  const [pairingStatus, setPairingStatus] = useState(() => {
+    if (initialPairFromUrl) return "Connecting to your laptop automatically...";
+    return localStorage.getItem("metricheck_phone_pairing_code")
+      ? "Checking the saved laptop session..."
+      : "";
+  });
   const [pairingBusy, setPairingBusy] = useState(false);
   const [analysisResult, setAnalysisResult] = useState<AnalysisResult | null>(null);
   const [reviewComplete, setReviewComplete] = useState(false);
@@ -80,6 +89,10 @@ export function PhoneScanApp({ onDesktopView }: PhoneScanAppProps) {
   }, [pairingCode, pairingConnected, pairingBusy]);
 
   useEffect(() => {
+    if (initialPairFromUrl && localStorage.getItem("metricheck_phone_pairing_code") !== initialPairFromUrl) {
+      localStorage.removeItem("metricheck_phone_pairing_code");
+      return;
+    }
     const savedCode = localStorage.getItem("metricheck_phone_pairing_code");
     if (!savedCode) return;
     let cancelled = false;
@@ -98,7 +111,7 @@ export function PhoneScanApp({ onDesktopView }: PhoneScanAppProps) {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [initialPairFromUrl]);
 
   async function connectToLaptop() {
     const normalizedCode = pairingCode.trim().toUpperCase();
@@ -134,6 +147,11 @@ export function PhoneScanApp({ onDesktopView }: PhoneScanAppProps) {
     try {
       await disconnectPhoneFromScanPairing(pairingCode);
       localStorage.removeItem("metricheck_phone_pairing_code");
+      const currentUrl = new URL(window.location.href);
+      if (currentUrl.searchParams.has("pair")) {
+        currentUrl.searchParams.delete("pair");
+        window.history.replaceState({}, "", currentUrl.toString());
+      }
       setPairingCode("");
       setPairingConnected(false);
       setPairingStatus("Phone disconnected from the laptop. Pairing again requires a new code.");
@@ -209,7 +227,14 @@ export function PhoneScanApp({ onDesktopView }: PhoneScanAppProps) {
       </section>
       <section className="phone-card">
         <div className="phone-pairing">
-          <label className="field-label" htmlFor="phone-pairing-code">Laptop login code (optional)</label>
+          {pairingConnected && (
+            <div className="phone-paired-banner" role="status">
+              <span className="live-pill"><i /> Laptop connected</span>
+              <strong>Paired to {pairingCode}</strong>
+              <small>Every scan you submit here automatically syncs its photo and report to your laptop.</small>
+            </div>
+          )}
+          <label className="field-label" htmlFor="phone-pairing-code">Laptop login code</label>
           <div className="phone-pairing-controls">
             <input
               autoCapitalize="characters"

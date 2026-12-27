@@ -93,6 +93,15 @@ function App() {
           </div>
         </header>
         <main className="dashboard-main">
+          <div className="mobile-scanner-banner">
+            <div>
+              <strong>Using your phone?</strong>
+              <span>Switch to Phone Scanner to connect with your laptop and sync photos & reports automatically.</span>
+            </div>
+            <a className="button primary-button" href={`${window.location.pathname}?mode=phone`}>
+              <Icon name="camera" size={14} /> Open Phone Scanner
+            </a>
+          </div>
           <div className="page-heading">
             <div>
               <p className="eyebrow">METRICHECK WORKSPACE / INDIA</p>

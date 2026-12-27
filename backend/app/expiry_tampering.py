@@ -528,14 +528,17 @@ def _localized_date_candidate(
             cv2.THRESH_BINARY + cv2.THRESH_OTSU,
         )[1]
         for page_mode in (7, 8):
-            data = pytesseract.image_to_data(
-                processed,
-                config=(
-                    f"--psm {page_mode} "
-                    "-c tessedit_char_whitelist=0123456789/.-"
-                ),
-                output_type=pytesseract.Output.DICT,
-            )
+            try:
+                data = pytesseract.image_to_data(
+                    processed,
+                    config=(
+                        f"--psm {page_mode} "
+                        "-c tessedit_char_whitelist=0123456789/.-"
+                    ),
+                    output_type=pytesseract.Output.DICT,
+                )
+            except (pytesseract.TesseractNotFoundError, pytesseract.TesseractError, OSError):
+                return None
             candidate = _candidate_from_lines(data)
             if candidate is None:
                 continue
@@ -633,11 +636,14 @@ def _localized_expiry_label_date_candidate(
             interpolation=cv2.INTER_CUBIC if scale > 1 else cv2.INTER_AREA,
         )
         enhanced = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(resized)
-        data = pytesseract.image_to_data(
-            enhanced,
-            config="--oem 3 --psm 6",
-            output_type=pytesseract.Output.DICT,
-        )
+        try:
+            data = pytesseract.image_to_data(
+                enhanced,
+                config="--oem 3 --psm 6",
+                output_type=pytesseract.Output.DICT,
+            )
+        except (pytesseract.TesseractNotFoundError, pytesseract.TesseractError, OSError):
+            return None
 
         for line in _ocr_lines(data):
             line_text = " ".join(token["text"] for token in line)
@@ -675,11 +681,14 @@ def _localized_expiry_label_date_candidate(
                 fy=3,
                 interpolation=cv2.INTER_CUBIC,
             )
-            local_data = pytesseract.image_to_data(
-                enlarged_crop,
-                config="--oem 3 --psm 6",
-                output_type=pytesseract.Output.DICT,
-            )
+            try:
+                local_data = pytesseract.image_to_data(
+                    enlarged_crop,
+                    config="--oem 3 --psm 6",
+                    output_type=pytesseract.Output.DICT,
+                )
+            except (pytesseract.TesseractNotFoundError, pytesseract.TesseractError, OSError):
+                return None
             candidate = _candidate_from_lines(local_data)
             if candidate is None or candidate["context"] != "expiry_labelled":
                 continue
@@ -721,10 +730,13 @@ def _parse_character_boxes(
 
     for rotation, oriented_crop in orientation_candidates:
         crop_width, crop_height = oriented_crop.size
-        raw_boxes = pytesseract.image_to_boxes(
-            oriented_crop,
-            config="--psm 7 -c tessedit_char_whitelist=0123456789./-",
-        )
+        try:
+            raw_boxes = pytesseract.image_to_boxes(
+                oriented_crop,
+                config="--psm 7 -c tessedit_char_whitelist=0123456789./-",
+            )
+        except (pytesseract.TesseractNotFoundError, pytesseract.TesseractError, OSError):
+            return []
         parsed: list[dict[str, Any]] = []
         for line in raw_boxes.splitlines():
             parts = line.split()
@@ -1300,12 +1312,14 @@ def analyze_expiry_tampering(
     reference_image: Image.Image | None = None,
     reference_metadata: dict[str, str] | None = None,
     reference_ocr_data: Mapping[str, Sequence[Any]] | None = None,
+    ocr_available: bool = True,
 ) -> dict[str, Any]:
     candidate = _candidate_from_lines(ocr_data)
-    if candidate is None and not _has_valid_date_candidate(ocr_data):
-        candidate = _localized_date_candidate(image, ocr_data)
-    if candidate is None or candidate["context"] != "expiry_labelled":
-        candidate = _localized_expiry_label_date_candidate(image) or candidate
+    if ocr_available:
+        if candidate is None and not _has_valid_date_candidate(ocr_data):
+            candidate = _localized_date_candidate(image, ocr_data)
+        if candidate is None or candidate["context"] != "expiry_labelled":
+            candidate = _localized_expiry_label_date_candidate(image) or candidate
     expiry_assessment = _assess_expiry_date(
         candidate["value"] if candidate else None,
         candidate["context"] if candidate else None,
