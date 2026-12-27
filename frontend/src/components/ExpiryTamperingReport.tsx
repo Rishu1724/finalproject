@@ -41,6 +41,12 @@ export function ExpiryTamperingReport({ analysis }: { readonly analysis: ExpiryT
           ? "A human must verify this date against the original package. Visual analysis alone cannot establish tampering."
           : "No visual anomaly crossed the reporting thresholds. This result does not authenticate the product."}
       </p>
+      {analysis.misprint_summary && (
+        <p className={`expiry-date-alert ${analysis.misprint_detected ? "expiry-date-alert-appears_expired" : ""}`}>
+          <strong>{analysis.misprint_detected ? "Misprint / overwriting check: " : "Print check: "}</strong>
+          {analysis.misprint_summary}
+        </p>
+      )}
       {expiryAssessment && expiryAssessment.status !== "not_expired" && (
         <p className={`expiry-date-alert expiry-date-alert-${expiryAssessment.status}`}>
           {expiryAssessment.explanation}

@@ -169,6 +169,8 @@ export interface ExpiryTamperingResult {
   }[];
   readonly heatmap_png_base64: string | null;
   readonly manual_verification_required: boolean;
+  readonly misprint_detected?: boolean;
+  readonly misprint_summary?: string;
   readonly product_reference_id: string | null;
 }
 
@@ -335,41 +337,74 @@ async function ensureAnonymousUser(client: SupabaseClient) {
   return data.user.id;
 }
 
+export interface WorkspaceScanItem {
+  readonly key: string;
+  readonly source: "desktop" | "paired_phone";
+  readonly id: string;
+  readonly reportCode?: string;
+  readonly panel: string;
+  readonly status: string;
+  readonly analysisStatus: AnalysisStatus | null;
+  readonly reviewStatus: string;
+  readonly reviewDecision: string | null;
+  readonly reviewNotes: string | null;
+  readonly displayName: string;
+  readonly analysis: AnalysisResult | null;
+  readonly imageUrl?: string;
+  readonly imageError?: string;
+  readonly createdAt?: string;
+}
+
 export function getProductAssessment(analysis: AnalysisResult): ProductAssessment {
   if (analysis.product_assessment) return analysis.product_assessment;
   const expiryStatus = analysis.expiry_tampering?.expiry_assessment?.status;
+  const printStatus = analysis.expiry_tampering?.visual_assessment;
+  const misprintDetected =
+    Boolean(analysis.expiry_tampering?.misprint_detected)
+    || printStatus === "low_suspicion"
+    || printStatus === "medium_suspicion"
+    || printStatus === "high_suspicion";
   if (expiryStatus === "appears_expired") {
-    const printStatus = analysis.expiry_tampering?.visual_assessment;
-    const possiblePrintIssue =
-      printStatus === "low_suspicion"
-      || printStatus === "medium_suspicion"
-      || printStatus === "high_suspicion";
     return {
       status: "expired",
-      label: "Appears expired — confirm the printed date",
+      label: "Expired — printed use-by date has passed",
       explanation: [
         analysis.expiry_tampering?.expiry_assessment?.explanation
           ?? "The printed date appears to be before today's date; confirm it on the package.",
-        possiblePrintIssue
-          ? "The date region also has possible print inconsistencies; this is not proof of alteration and needs human review."
+        misprintDetected
+          ? "A possible misprint or print inconsistency was also detected in the date region; confirm both against the original package."
           : "",
       ].filter(Boolean).join(" "),
     };
   }
-  const printStatus = analysis.expiry_tampering?.visual_assessment;
-  if (printStatus === "low_suspicion" || printStatus === "medium_suspicion" || printStatus === "high_suspicion") {
+  if (misprintDetected) {
     return {
       status: "possible_tampering",
-      label: "Possible expiry-date tampering — human review required",
+      label: "Misprint / possible tampering detected — verify package",
       explanation: analysis.expiry_tampering?.reasons.join(" ")
-        || "Visual print differences need human verification against the original package.",
+        || "Visual print differences suggest a misprint or possible overwriting on the expiry date.",
     };
   }
   if (analysis.status === "passed" && !analysis.review_required) {
     return {
       status: "passed",
-      label: "Approved checks passed",
+      label: "Passed — approved checks passed",
       explanation: "Applicable approved rule checks passed. This is not product authentication.",
+    };
+  }
+  if (
+    analysis.status !== "flagged"
+    && analysis.ocr.status === "completed"
+    && analysis.quality.issues.length === 0
+    && expiryStatus === "not_expired"
+    && printStatus === "no_suspicious_visual_inconsistency"
+  ) {
+    const detectedDate = analysis.expiry_tampering?.expiry_date_detected ?? "the detected date";
+    return {
+      status: "passed",
+      label: "Passed screening — valid date & no misprint detected",
+      explanation:
+        `The detected use-by/expiry date (${detectedDate}) is valid and in the future, and no visual misprint or overwriting crossed the thresholds.`,
     };
   }
   if (analysis.status === "flagged") {

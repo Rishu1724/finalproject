@@ -2,9 +2,12 @@ from __future__ import annotations
 
 import re
 
+MONTH_NAME_PATTERN = r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
 DATE_PATTERN = re.compile(
-    r"(?<!\d)(?:\d{1,2}[./-]\d{1,2}[./-]\d{2,4}|\d{1,2}[./-]\d{4})(?!\d)"
+    rf"(?<!\d)(?:\d{{1,2}}[./-]\d{{1,2}}[./-]\d{{2,4}}|\d{{4}}[./-]\d{{1,2}}[./-]\d{{1,2}}|\d{{1,2}}[\s./-]+{MONTH_NAME_PATTERN}[\s./-]+\d{{2,4}}|{MONTH_NAME_PATTERN}[\s./-]+\d{{2,4}}|\d{{1,2}}[./-]\d{{4}})(?!\d)",
+    re.IGNORECASE,
 )
+FSSAI_LIC_PATTERN = re.compile(r"(?<!\d)\d{14}(?!\d)")
 FIELD_LABEL_PATTERN = re.compile(
     r"\b(?:"
     r"product\s*name|brand|net[\W_]*(?:weight|quantity|contents?)|"
@@ -13,7 +16,7 @@ FIELD_LABEL_PATTERN = re.compile(
     r"date\s*of\s*(?:packing|manufacture)|use\s*by|best\s*before|"
     r"best\s*by|expiry|expiration|exp\.?|lot(?:\s*(?:no|number))?|"
     r"batch(?:\s*(?:no|number))?|machine\s*code|ingredients?|"
-    r"marketed\s*by|fssai"
+    r"marketed\s*by|fssai|lic(?:\s*no\.?)?"
     r")\b",
     re.IGNORECASE,
 )
@@ -22,7 +25,8 @@ EXPIRY_FIELD_LABEL_PATTERN = re.compile(
     re.IGNORECASE,
 )
 PRICE_PATTERN = re.compile(
-    r"(?<!\d)(?:₹\s*)?(?:\d{2,6}(?:[.,]\d{1,2})?|\d{1,6}[.,]\d{1,2})(?!\d)"
+    r"(?<!\d)(?:(?:₹|rs\.?|inr)\s*)?(?:\d{2,6}(?:[.,]\d{1,2})?|\d{1,6}[.,]\d{1,2})(?!\d)",
+    re.IGNORECASE,
 )
 UNIT_PRICE_PATTERN = re.compile(
     r"(?<!\w)(?:₹\s*)?\d{1,6}(?:[.,]\d{1,2})?\s*/\s*(?:kg|g|l|ml)\b",
@@ -207,4 +211,10 @@ def extract_label_fields(
 
     ingredients_values = _values_near_label(lines, re.compile(r"\bingredients?\b", re.I))
     add("Ingredients (OCR)", ingredients_values[0] if ingredients_values else None)
+
+    fssai_values = _values_near_label(lines, re.compile(r"\bfssai\b|\blic(?:\s*no\.?)?\b", re.I))
+    fssai_number = _first_matching_value(fssai_values, FSSAI_LIC_PATTERN)
+    if not fssai_number and re.search(r"\bfssai\b|\blic\b", ocr_text, re.I):
+        fssai_number = _first_matching_value(lines, FSSAI_LIC_PATTERN)
+    add("FSSAI license no. (OCR)", fssai_number)
     return fields

@@ -13,7 +13,7 @@ from uuid import uuid4
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from PIL import Image, ImageStat, UnidentifiedImageError
+from PIL import Image, ImageOps, ImageStat, UnidentifiedImageError
 
 from .expiry_tampering import analyze_expiry_tampering, load_verified_reference
 from .label_fields import extract_label_fields
@@ -320,6 +320,9 @@ def build_product_assessment(
     review_required: bool,
     expiry_tampering: dict[str, object],
     findings: list[dict[str, object]],
+    ocr_status: str = "completed",
+    quality_issues: list[str] | None = None,
+    rules_applied_count: int = 0,
 ) -> dict[str, str]:
     expiry_assessment = expiry_tampering.get("expiry_assessment")
     expiry_status = (
@@ -328,36 +331,66 @@ def build_product_assessment(
         else None
     )
     visual_status = expiry_tampering.get("visual_assessment")
+    misprint_flag = bool(expiry_tampering.get("misprint_detected")) or visual_status in {
+        "low_suspicion",
+        "medium_suspicion",
+        "high_suspicion",
+    }
     if expiry_status == "appears_expired":
         explanation = (
             expiry_assessment.get("explanation")
             if isinstance(expiry_assessment, dict)
             else ""
         )
-        if visual_status in {"low_suspicion", "medium_suspicion", "high_suspicion"}:
+        if misprint_flag:
             explanation = (
-                f"{explanation} The date region also has possible print inconsistencies; "
-                "this is not proof of alteration and needs human review."
+                f"{explanation} A possible misprint or print inconsistency was also detected "
+                "in the date region; confirm both against the original package."
             )
         return {
             "status": "expired",
-            "label": "Appears expired — confirm the printed date",
+            "label": "Expired — printed use-by date has passed",
             "explanation": str(explanation),
         }
-    if visual_status in {"low_suspicion", "medium_suspicion", "high_suspicion"}:
+    if misprint_flag:
         reasons = expiry_tampering.get("reasons")
         return {
             "status": "possible_tampering",
-            "label": "Possible expiry-date tampering — human review required",
-            "explanation": " ".join(reasons) if isinstance(reasons, list) else "",
+            "label": "Misprint / possible tampering detected — verify package",
+            "explanation": (
+                " ".join(str(reason) for reason in reasons)
+                if isinstance(reasons, list) and reasons
+                else "Visual print inconsistencies suggest a misprint or possible overwriting on the expiry date."
+            ),
         }
     if status == "passed" and not review_required:
         return {
             "status": "passed",
-            "label": "Approved checks passed",
+            "label": "Passed — approved checks passed",
             "explanation": (
                 "Applicable approved rule checks passed and no expiry-date warning "
-                "or unresolved review requirement was detected. This is not product authentication."
+                "or misprint signal was detected. This is not product authentication."
+            ),
+        }
+    if (
+        status != "flagged"
+        and ocr_status == "completed"
+        and not (quality_issues or [])
+        and expiry_status == "not_expired"
+        and visual_status == "no_suspicious_visual_inconsistency"
+    ):
+        detected_date = expiry_tampering.get("expiry_date_detected") or "the detected date"
+        extra_note = (
+            " Approved regulatory rule checks are not yet active, so confirm other mandatory declarations manually."
+            if rules_applied_count == 0
+            else ""
+        )
+        return {
+            "status": "passed",
+            "label": "Passed screening — valid date & no misprint detected",
+            "explanation": (
+                f"The detected use-by/expiry date ({detected_date}) is valid and in the future, "
+                f"and no visual misprint or overwriting crossed the thresholds.{extra_note}"
             ),
         }
     if status == "flagged":
@@ -468,7 +501,8 @@ async def analyze_scan(
         raise HTTPException(status_code=400, detail="Product reference ID must be 120 characters or fewer.")
 
     try:
-        image_data = Image.open(BytesIO(content)).convert("RGB")
+        opened = Image.open(BytesIO(content))
+        image_data = ImageOps.exif_transpose(opened).convert("RGB")
     except (OSError, UnidentifiedImageError, ValueError) as error:
         raise HTTPException(status_code=400, detail="The uploaded file is not a readable image.") from error
 
@@ -627,6 +661,9 @@ async def analyze_scan(
         review_required,
         expiry_tampering,
         findings,
+        ocr_status=ocr_status,
+        quality_issues=quality_issues,
+        rules_applied_count=len(evaluation["rules_applied"]),
     )
 
     return {

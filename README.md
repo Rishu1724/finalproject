@@ -213,9 +213,9 @@ prototype; it is not yet an automated food-label compliance checker.
 
 - **Dashboard shell:** responsive dashboard layout, sidebar navigation,
   source-readiness cards, scan metrics, latest evidence session, and a phone
-  pairing/report bridge. Navigation entries for Results, Listing Comparison,
-  Reports, and Rule Management currently show explanatory placeholder screens;
-  they are not complete modules. Scan History and Human Review are active pages.
+  pairing/report bridge. All sidebar navigation tabs are active: Scan product,
+  Compliance results, Listing comparison, Scan history, Reports, Human review,
+  Rule management, and Settings.
 - **Phone capture:** open `/?mode=phone` to enter a display name, choose a
   package panel, take a camera photo or select one from the device, preview it,
   and submit an analysis report.
@@ -546,6 +546,8 @@ the review columns and report-review RPC used by the new human-review screens.
 ## Change record
 
 | Date | Change | Reason | Files | Verification |
+| --- | --- | --- | --- | --- |
+| 2026-12-28 | Upgraded OCR preprocessing (EXIF auto-orientation, dark-background polarity inversion, bilateral denoising, adaptive Gaussian thresholding, and light food-label keyword scoring), added month-name/ISO dates and FSSAI license no. extraction, added explicit `misprint_detected`/`misprint_summary` and screening `passed` outcome for clear valid future dates with no misprint, unified paired phone reports and desktop scans across the entire laptop workspace, and implemented all sidebar tabs (`Scan product`, `Compliance results`, `Listing comparison`, `Scan history`, `Reports`, `Human review`, `Rule management`, `Settings`) plus search and mobile menu drawer. | Improve OCR accuracy on real phone photos, surface clear Expired / Misprint / Passed screening verdicts, and make every sidebar tab functional with live paired phone + desktop data. | `backend/app/ocr.py`, `backend/app/label_fields.py`, `backend/app/expiry_tampering.py`, `backend/app/main.py`, `backend/tests/test_rule_evaluation.py`, `frontend/src/lib/scanStore.ts`, `frontend/src/components/ReportLinkCard.tsx`, `frontend/src/components/HumanReviewQueue.tsx`, `frontend/src/components/ExpiryTamperingReport.tsx`, `frontend/src/components/WorkspacePages.tsx`, `frontend/src/App.tsx`, `frontend/src/styles.css`, `README.md` | Backend tests (39/39), frontend TypeScript/Vite production build, and `git diff --check` passed. |
 | --- | --- | --- | --- | --- |
 | 2026-12-28 | Caught missing/failing Tesseract runtime inside expiry-date localization/character segmentation and skipped secondary OCR when `ocr_status` is `runtime_not_installed` (preventing HTTP 500 on scans); added a copyable `?mode=phone&pair=<code>` phone scanner link, copy buttons, accurate waiting-state text, `?pair=` auto-connect in Phone Scanner, paired-laptop banner, mobile-only switcher banner, and desktop-dialog phone hint. | On mobile, opening the root URL loaded Desktop Dashboard mode (with its own separate pairing code and unlinked scan dialog), and missing Tesseract on Render caused secondary expiry OCR to crash with HTTP 500 instead of returning a `needs_human_review` report. | `backend/app/expiry_tampering.py`, `backend/app/main.py`, `backend/tests/test_rule_evaluation.py`, `frontend/src/components/ReportLinkCard.tsx`, `frontend/src/components/PhoneScanApp.tsx`, `frontend/src/components/ScanDialog.tsx`, `frontend/src/App.tsx`, `frontend/src/styles.css`, `README.md` | Backend tests (39/39), frontend TypeScript/Vite production build, and `git diff --check` passed. Render still needs its runtime deployed as Docker (`backend/Dockerfile`) so Tesseract OCR runs in production. |
 | --- | --- | --- | --- | --- |

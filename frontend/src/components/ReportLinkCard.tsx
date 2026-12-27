@@ -22,6 +22,13 @@ const ExpiryTamperingReport = lazy(() =>
 
 export interface ReportLinkCardProps {
   readonly onOpenScan: () => void;
+  readonly pairing?: ScanPairing | null;
+  readonly pairedReports?: SharedReport[];
+  readonly pairingError?: string;
+  readonly pairingBusy?: boolean;
+  readonly onStartPairing?: () => Promise<void>;
+  readonly onEndPairing?: () => Promise<void>;
+  readonly onPairedReportReviewed?: (reportId: string, decision: HumanReviewDecision, notes: string) => void;
 }
 
 function safeSourceUrl(value: string | null) {
@@ -275,16 +282,31 @@ function SharedReportDetails({
     );
 }
 
-export function ReportLinkCard({ onOpenScan }: ReportLinkCardProps) {
+export function ReportLinkCard({
+  onOpenScan,
+  pairing: controlledPairing,
+  pairedReports: controlledReports,
+  pairingError: controlledError,
+  pairingBusy: controlledBusy,
+  onStartPairing,
+  onEndPairing,
+  onPairedReportReviewed,
+}: ReportLinkCardProps) {
+  const isControlled = onStartPairing !== undefined;
   const [code, setCode] = useState("");
   const [report, setReport] = useState<SharedReport | null>(null);
   const [error, setError] = useState("");
   const [lookupBusy, setLookupBusy] = useState(false);
-  const [pairing, setPairing] = useState<ScanPairing | null>(null);
-  const [pairedReports, setPairedReports] = useState<SharedReport[]>([]);
-  const [pairingBusy, setPairingBusy] = useState(false);
-  const [pairingError, setPairingError] = useState("");
+  const [localPairing, setLocalPairing] = useState<ScanPairing | null>(null);
+  const [localPairedReports, setLocalPairedReports] = useState<SharedReport[]>([]);
+  const [localPairingBusy, setLocalPairingBusy] = useState(false);
+  const [localPairingError, setLocalPairingError] = useState("");
   const [copiedTarget, setCopiedTarget] = useState<"" | "code" | "link">("");
+
+  const pairing = isControlled ? (controlledPairing ?? null) : localPairing;
+  const pairedReports = isControlled ? (controlledReports ?? []) : localPairedReports;
+  const pairingBusy = isControlled ? Boolean(controlledBusy) : localPairingBusy;
+  const pairingError = isControlled ? (controlledError ?? "") : localPairingError;
 
   const phoneScannerUrl = pairing
     ? `${window.location.origin}${window.location.pathname}?mode=phone&pair=${encodeURIComponent(pairing.code)}`
@@ -296,50 +318,53 @@ export function ReportLinkCard({ onOpenScan }: ReportLinkCardProps) {
       setCopiedTarget(target);
       window.setTimeout(() => setCopiedTarget(""), 2000);
     } catch {
-      setPairingError("Could not copy automatically. Select and copy the text manually.");
+      if (!isControlled) {
+        setLocalPairingError("Could not copy automatically. Select and copy the text manually.");
+      }
     }
   }
 
   useEffect(() => {
+    if (isControlled) return undefined;
     let cancelled = false;
     void getMyScanPairing()
       .then((activePairing) => {
         if (cancelled) return;
         if (activePairing) {
           localStorage.setItem("metricheck_scan_pairing_code", activePairing.code);
-          setPairing(activePairing);
+          setLocalPairing(activePairing);
         } else {
           localStorage.removeItem("metricheck_scan_pairing_code");
         }
       })
       .catch((reason: unknown) => {
         if (!cancelled) {
-          setPairingError(reason instanceof Error ? reason.message : "Could not restore the device pairing.");
+          setLocalPairingError(reason instanceof Error ? reason.message : "Could not restore the device pairing.");
         }
       });
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [isControlled]);
 
   const pairingCode = pairing?.code ?? "";
   const pairingId = pairing?.pairingId ?? "";
 
   useEffect(() => {
-    if (!pairingCode || !pairingId) return;
+    if (isControlled || !pairingCode || !pairingId) return undefined;
     return subscribeToPairedReports(
       pairingCode,
-      setPairedReports,
+      setLocalPairedReports,
       (reason) => {
-        setPairingError(reason.message);
+        setLocalPairingError(reason.message);
         if (reason.message.includes("pairing was disconnected")) {
           localStorage.removeItem("metricheck_scan_pairing_code");
-          setPairedReports([]);
-          setPairing(null);
+          setLocalPairedReports([]);
+          setLocalPairing(null);
         }
       },
       (updatedPairing) => {
-        setPairing((current) => {
+        setLocalPairing((current) => {
           if (!updatedPairing) return null;
           if (
             current
@@ -354,36 +379,44 @@ export function ReportLinkCard({ onOpenScan }: ReportLinkCardProps) {
         });
       },
     );
-  }, [pairingCode, pairingId]);
+  }, [isControlled, pairingCode, pairingId]);
 
   async function startPairing() {
-    setPairingBusy(true);
-    setPairingError("");
+    if (onStartPairing) {
+      await onStartPairing();
+      return;
+    }
+    setLocalPairingBusy(true);
+    setLocalPairingError("");
     try {
       const nextPairing = await createScanPairing();
       localStorage.setItem("metricheck_scan_pairing_code", nextPairing.code);
-      setPairedReports([]);
-      setPairing(nextPairing);
+      setLocalPairedReports([]);
+      setLocalPairing(nextPairing);
     } catch (reason) {
-      setPairingError(reason instanceof Error ? reason.message : "Could not create a device pairing.");
+      setLocalPairingError(reason instanceof Error ? reason.message : "Could not create a device pairing.");
     } finally {
-      setPairingBusy(false);
+      setLocalPairingBusy(false);
     }
   }
 
   async function endPairing() {
+    if (onEndPairing) {
+      await onEndPairing();
+      return;
+    }
     if (!pairing) return;
-    setPairingBusy(true);
-    setPairingError("");
+    setLocalPairingBusy(true);
+    setLocalPairingError("");
     try {
       await revokeScanPairing(pairing.code);
       localStorage.removeItem("metricheck_scan_pairing_code");
-      setPairing(null);
-      setPairedReports([]);
+      setLocalPairing(null);
+      setLocalPairedReports([]);
     } catch (reason) {
-      setPairingError(reason instanceof Error ? reason.message : "Could not end the device pairing.");
+      setLocalPairingError(reason instanceof Error ? reason.message : "Could not end the device pairing.");
     } finally {
-      setPairingBusy(false);
+      setLocalPairingBusy(false);
     }
   }
 
@@ -474,7 +507,11 @@ export function ReportLinkCard({ onOpenScan }: ReportLinkCardProps) {
                 <SharedReportDetails
                   report={pairedReport}
                   onReviewSaved={(decision, notes) => {
-                    setPairedReports((current) => current.map((item) => item.id === pairedReport.id
+                    if (onPairedReportReviewed) {
+                      onPairedReportReviewed(pairedReport.id, decision, notes);
+                      return;
+                    }
+                    setLocalPairedReports((current) => current.map((item) => item.id === pairedReport.id
                       ? { ...item, reviewStatus: "completed", reviewDecision: decision, reviewNotes: notes }
                       : item));
                   }}

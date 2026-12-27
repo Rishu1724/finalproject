@@ -131,6 +131,37 @@ class ApprovedRuleEvaluationTests(unittest.TestCase):
         )
         self.assertEqual(review["status"], "needs_human_review")
 
+        screening_passed = build_product_assessment(
+            "needs_human_review",
+            True,
+            {
+                "expiry_date_detected": "15/08/2029",
+                "expiry_assessment": {"status": "not_expired"},
+                "visual_assessment": "no_suspicious_visual_inconsistency",
+                "misprint_detected": False,
+            },
+            [],
+            ocr_status="completed",
+            quality_issues=[],
+            rules_applied_count=0,
+        )
+        self.assertEqual(screening_passed["status"], "passed")
+        self.assertIn("valid date", screening_passed["label"].lower())
+
+        misprint = build_product_assessment(
+            "needs_human_review",
+            True,
+            {
+                "expiry_assessment": {"status": "not_expired"},
+                "visual_assessment": "no_suspicious_visual_inconsistency",
+                "misprint_detected": True,
+                "reasons": ["Joined ink region spans two character lines."],
+            },
+            [],
+        )
+        self.assertEqual(misprint["status"], "possible_tampering")
+        self.assertIn("misprint", misprint["label"].lower())
+
     def test_localized_expiry_date_corrects_the_ocr_transcript(self) -> None:
         transcript = "PKD.\n18/08/25\nUSE BY\n17101126\nLOT No.\n8082586"
         expiry_report = {

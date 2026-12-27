@@ -25,8 +25,31 @@ except ImportError:
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 REFERENCE_DIR = PROJECT_ROOT / "data" / "expiry_references"
 REFERENCE_MANIFEST = REFERENCE_DIR / "manifest.json"
+MONTH_LOOKUP = {
+    "jan": 1, "january": 1,
+    "feb": 2, "february": 2,
+    "mar": 3, "march": 3,
+    "apr": 4, "april": 4,
+    "may": 5,
+    "jun": 6, "june": 6,
+    "jul": 7, "july": 7,
+    "aug": 8, "august": 8,
+    "sep": 9, "sept": 9, "september": 9,
+    "oct": 10, "october": 10,
+    "nov": 11, "november": 11,
+    "dec": 12, "december": 12,
+}
+MONTH_NAME_PATTERN = (
+    r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|"
+    r"jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+)
 DATE_PATTERN = re.compile(
-    r"(?<!\d)(?P<date>\d{1,2}\s*[./-]\s*\d{1,2}\s*[./-]\s*\d{2,4}|\d{1,2}\s*[./-]\s*\d{4})(?!\d)"
+    rf"(?<!\d)(?P<date>\d{{1,2}}\s*[./-]\s*\d{{1,2}}\s*[./-]\s*\d{{2,4}}"
+    rf"|\d{{4}}\s*[./-]\s*\d{{1,2}}\s*[./-]\s*\d{{1,2}}"
+    rf"|\d{{1,2}}[\s./-]+{MONTH_NAME_PATTERN}[\s./-]+\d{{2,4}}"
+    rf"|{MONTH_NAME_PATTERN}[\s./-]+\d{{2,4}}"
+    rf"|\d{{1,2}}\s*[./-]\s*\d{{4}})(?!\d)",
+    re.IGNORECASE,
 )
 COMPACT_LABELLED_DATE_PATTERN = re.compile(
     r"(?<!\d)(?P<day_month>\d{4})\s*[./-]?\s*(?P<year>\d{2,4})(?!\d)"
@@ -165,32 +188,73 @@ def _ocr_lines(data: Mapping[str, Sequence[Any]] | None) -> list[list[dict[str, 
     return list(lines.values())
 
 
-def _is_valid_date(value: str) -> bool:
-    parts = re.split(r"[./-]", value)
+def _parse_date_parts(value: str) -> tuple[date | None, str | None]:
+    cleaned = re.sub(r"\s+", " ", value.strip())
+    month_day_match = re.fullmatch(
+        rf"(?P<day>\d{{1,2}})[\s./-]+(?P<mon>{MONTH_NAME_PATTERN})[\s./-]+(?P<year>\d{{2,4}})",
+        cleaned,
+        re.IGNORECASE,
+    )
+    if month_day_match:
+        day = int(month_day_match.group("day"))
+        month = MONTH_LOOKUP[month_day_match.group("mon").lower()]
+        year = int(month_day_match.group("year"))
+        if len(month_day_match.group("year")) == 2:
+            year += 2000
+        if not 1900 <= year <= 2099:
+            return None, None
+        try:
+            return date(year, month, day), None
+        except ValueError:
+            return None, None
+
+    month_only_match = re.fullmatch(
+        rf"(?P<mon>{MONTH_NAME_PATTERN})[\s./-]+(?P<year>\d{{2,4}})",
+        cleaned,
+        re.IGNORECASE,
+    )
+    if month_only_match:
+        month = MONTH_LOOKUP[month_only_match.group("mon").lower()]
+        year = int(month_only_match.group("year"))
+        if len(month_only_match.group("year")) == 2:
+            year += 2000
+        if not 1900 <= year <= 2099:
+            return None, None
+        return None, f"{year:04d}-{month:02d}"
+
+    parts = re.split(r"[./-]", cleaned)
     try:
         if len(parts) == 2:
             month, year = (int(part) for part in parts)
             if not 1 <= month <= 12:
-                return False
+                return None, None
             if len(parts[1]) == 2:
                 year += 2000
-            return 1900 <= year <= 2099
-        if len(parts) != 3:
-            return False
-        first, second, raw_year = (int(part) for part in parts)
-        if len(parts[2]) == 2:
-            year = 2000 + raw_year
-        elif len(parts[2]) == 4:
-            year = raw_year
-        else:
-            return False
-        if not 1900 <= year <= 2099:
-            return False
-        return 1 <= first <= 31 and 1 <= second <= 12 and _valid_calendar_date(
-            year, second, first
-        )
+            if not 1900 <= year <= 2099:
+                return None, None
+            return None, f"{year:04d}-{month:02d}"
+        if len(parts) == 3:
+            if len(parts[0]) == 4:
+                year, month, day = (int(part) for part in parts)
+            else:
+                day, month, raw_year = (int(part) for part in parts)
+                if len(parts[2]) == 2:
+                    year = 2000 + raw_year
+                elif len(parts[2]) == 4:
+                    year = raw_year
+                else:
+                    return None, None
+            if not 1900 <= year <= 2099:
+                return None, None
+            return date(year, month, day), None
     except (ValueError, OverflowError):
-        return False
+        return None, None
+    return None, None
+
+
+def _is_valid_date(value: str) -> bool:
+    parsed_date, month_value = _parse_date_parts(value)
+    return parsed_date is not None or month_value is not None
 
 
 def _valid_calendar_date(year: int, month: int, day: int) -> bool:
@@ -225,8 +289,6 @@ def _assess_expiry_date(
             "evaluation_date": evaluation_date.isoformat(),
             "explanation": "No unique use-by/expiry date was localized; check the package manually.",
         }
-    text_parts = re.split(r"[./-]", date_value)
-    parts = [int(part) for part in text_parts]
     if date_context != "expiry_labelled":
         return {
             "status": "needs_label_confirmation",
@@ -238,48 +300,25 @@ def _assess_expiry_date(
                 "use-by/expiry date. Confirm the date label before deciding whether the product is expired."
             ),
         }
-    if len(parts) == 2:
-        month, year = parts
-        if not 1 <= month <= 12:
-            return {
-                "status": "manual_verification_required",
-                "appears_expired": None,
-                "parsed_date": None,
-                "evaluation_date": evaluation_date.isoformat(),
-                "explanation": f"The detected expiry month {date_value} is invalid; verify it manually.",
-            }
-        if len(text_parts[1]) == 2:
-            year += 2000
+    parsed_date, month_value = _parse_date_parts(date_value)
+    if month_value is not None:
         return {
             "status": "manual_verification_required",
             "appears_expired": None,
-            "parsed_date": f"{year:04d}-{month:02d}",
+            "parsed_date": month_value,
             "evaluation_date": evaluation_date.isoformat(),
             "explanation": (
                 f"The detected expiry value {date_value} has month-level precision. "
                 "Confirm the applicable date convention on the package before deciding whether it is expired."
             ),
         }
-    if len(parts) != 3:
+    if parsed_date is None:
         return {
             "status": "manual_verification_required",
             "appears_expired": None,
             "parsed_date": None,
             "evaluation_date": evaluation_date.isoformat(),
             "explanation": f"The detected expiry value {date_value} could not be safely interpreted.",
-        }
-    day, month, year = parts
-    if len(text_parts[-1]) == 2:
-        year += 2000
-    try:
-        parsed_date = date(year, month, day)
-    except ValueError:
-        return {
-            "status": "manual_verification_required",
-            "appears_expired": None,
-            "parsed_date": None,
-            "evaluation_date": evaluation_date.isoformat(),
-            "explanation": f"The detected expiry date {date_value} is not a valid calendar date.",
         }
     if parsed_date < evaluation_date:
         return {
@@ -334,7 +373,12 @@ def _candidate_from_lines(
 
         label_matches = list(EXPIRY_LABEL_PATTERN.finditer(line_text))
         matches = [
-            (match, re.sub(r"\s+", "", match.group("date")))
+            (
+                match,
+                re.sub(r"\s+", " ", match.group("date").strip())
+                if re.search(r"[a-zA-Z]", match.group("date"))
+                else re.sub(r"\s+", "", match.group("date")),
+            )
             for match in DATE_PATTERN.finditer(line_text)
         ]
         if label_matches:
@@ -453,7 +497,11 @@ def _has_valid_date_candidate(ocr_data: Mapping[str, Sequence[Any]] | None) -> b
     for tokens in _ocr_lines(ocr_data):
         line_text = " ".join(token["text"] for token in tokens)
         if any(
-            _is_valid_date(re.sub(r"\s+", "", match.group("date")))
+            _is_valid_date(
+                re.sub(r"\s+", " ", match.group("date").strip())
+                if re.search(r"[a-zA-Z]", match.group("date"))
+                else re.sub(r"\s+", "", match.group("date"))
+            )
             for match in DATE_PATTERN.finditer(line_text)
         ):
             return True
@@ -1598,5 +1646,20 @@ def analyze_expiry_tampering(
         or status
         in {"manual_verification_required", "image_quality_insufficient"}
         or status.endswith("suspicion"),
+        "misprint_detected": bool(
+            visual_status in {"low_suspicion", "medium_suspicion", "high_suspicion"}
+            or current["suspicious_characters"]
+            or current["suspicious_print_regions"]
+        ),
+        "misprint_summary": (
+            "Possible misprint, overprinting, or altered print detected on the expiry-date region. "
+            "Verify the original package carefully."
+            if (
+                visual_status in {"low_suspicion", "medium_suspicion", "high_suspicion"}
+                or current["suspicious_characters"]
+                or current["suspicious_print_regions"]
+            )
+            else "No visual misprint or overwriting inconsistency crossed the reporting thresholds."
+        ),
         "product_reference_id": product_reference_id,
     }

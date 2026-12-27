@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import math
 import os
+import re
 from typing import Any
 
 import cv2
@@ -133,6 +134,12 @@ def _text_from_data(data: dict[str, list[Any]]) -> str:
     return "\n".join(" ".join(words) for words in lines.values())
 
 
+LABEL_KEYWORD_PATTERN = re.compile(
+    r"\b(?:mrp|pkd|mfg|mfd|exp(?:iry)?|use\s*by|best\s*before|net\s*(?:wt|weight|qty|quantity)|fssai|lic|batch|lot|ingredients?)\b",
+    re.IGNORECASE,
+)
+
+
 def _candidate_score(data: dict[str, list[Any]], text: str) -> float:
     if not text:
         return -1.0
@@ -148,7 +155,11 @@ def _candidate_score(data: dict[str, list[Any]], text: str) -> float:
             confidences.append(confidence)
     if not confidences:
         return 0.0
-    return (sum(confidences) / len(confidences)) * math.sqrt(len(confidences))
+    base_score = (sum(confidences) / len(confidences)) * math.sqrt(len(confidences))
+    keyword_hits = len(LABEL_KEYWORD_PATTERN.findall(text))
+    if keyword_hits:
+        base_score *= 1.0 + min(0.18, keyword_hits * 0.03)
+    return base_score
 
 
 def _ocr_variants(image: Image.Image) -> list[tuple[Image.Image, float, str, int]]:
@@ -157,22 +168,28 @@ def _ocr_variants(image: Image.Image) -> list[tuple[Image.Image, float, str, int
         oriented = image if rotation == 0 else image.rotate(rotation, expand=True)
         rgb = np.asarray(oriented.convert("RGB"))
         height, width = rgb.shape[:2]
-        scale = min(2.0, 2800.0 / max(width, height))
+        scale = min(2.0, 2400.0 / max(width, height))
         resized_width = max(1, round(width * scale))
         resized_height = max(1, round(height * scale))
         gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+        if float(np.median(gray)) < 95:
+            gray = cv2.bitwise_not(gray)
         enlarged = cv2.resize(
             gray,
             (resized_width, resized_height),
             interpolation=cv2.INTER_CUBIC if scale > 1 else cv2.INTER_AREA,
         )
-        enhanced = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(enlarged)
-        thresholded = cv2.threshold(
+        denoised = cv2.bilateralFilter(enlarged, 5, 40, 40)
+        enhanced = cv2.createCLAHE(clipLimit=2.2, tileGridSize=(8, 8)).apply(denoised)
+        block_size = max(15, (min(resized_width, resized_height) // 24) | 1)
+        thresholded = cv2.adaptiveThreshold(
             enhanced,
-            0,
             255,
-            cv2.THRESH_BINARY + cv2.THRESH_OTSU,
-        )[1]
+            cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
+            cv2.THRESH_BINARY,
+            min(51, block_size),
+            11,
+        )
         variants.extend(
             (
                 (oriented.convert("RGB"), 1.0, "--oem 3 --psm 11", rotation),
