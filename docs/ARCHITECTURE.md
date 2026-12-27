@@ -102,6 +102,6 @@ by applicable approved rules. It then selects the next best capture:
 - send the case to human review when the system cannot safely resolve it.
 
 This controller does not decide compliance. The deterministic rule engine
-still evaluates only approved rules. Firebase Firestore can stream the scan
-state and event timeline to the dashboard, while Firebase Storage holds the
-original images and evidence crops.
+still evaluates only approved rules. Supabase Realtime can stream the scan
+state and event timeline to the dashboard, while private Supabase Storage holds
+the original images and evidence crops.

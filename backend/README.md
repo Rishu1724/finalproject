@@ -40,6 +40,6 @@ execution remain separate follow-up stages.
 
 The backend should expose scan-session events for the Adaptive Evidence
 Recovery Loop. Each event records the stage, timestamp, panel, evidence
-quality, unresolved fields, and next recommended capture. Firebase listeners
+quality, unresolved fields, and next recommended capture. Supabase Realtime
 can stream these events to the dashboard, but server-side validation must
 remain authoritative for uploads and state transitions.

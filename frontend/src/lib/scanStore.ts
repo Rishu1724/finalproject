@@ -1,21 +1,8 @@
-import { signInAnonymously } from "firebase/auth";
-import {
-  addDoc,
-  collection,
-  doc,
-  onSnapshot,
-  query,
-  serverTimestamp,
-  setDoc,
-  where,
-} from "firebase/firestore";
-import { getDownloadURL, ref, uploadBytes } from "firebase/storage";
-import {
-  firebaseAuth,
-  firebaseStorage,
-  firestore,
-  isFirebaseConfigured,
-} from "./firebase";
+import type { RealtimeChannel, SupabaseClient } from "@supabase/supabase-js";
+import { isSupabaseConfigured, supabase } from "./supabase";
+
+const STORAGE_BUCKET = "scan-images";
+const SIGNED_URL_TTL_SECONDS = 60 * 60;
 
 export type ScanStage =
   | "captured"
@@ -29,7 +16,7 @@ export interface ScanRecord {
   readonly panel: string;
   readonly status: ScanStage;
   readonly imageUrl?: string;
-  readonly createdAt?: { toMillis?: () => number };
+  readonly createdAt?: string;
 }
 
 export interface SharedReport {
@@ -42,61 +29,124 @@ export interface SharedReport {
   readonly ocrStatus: string;
   readonly ocrPreview: string;
   readonly displayName: string;
-  readonly createdAt?: { toMillis?: () => number };
+  readonly createdAt?: string;
 }
 
-async function ensureAnonymousUser() {
-  if (!firebaseAuth) throw new Error("Firebase Authentication is not configured.");
-  if (!firebaseAuth.currentUser) await signInAnonymously(firebaseAuth);
-  if (!firebaseAuth.currentUser) throw new Error("Anonymous Firebase sign-in failed.");
-  return firebaseAuth.currentUser.uid;
+interface AnalysisResult {
+  quality: { status: string; issues: string[] };
+  ocr: { status: string; text: string };
+}
+
+interface ScanRow {
+  id: string;
+  panel: string;
+  status: ScanStage;
+  image_path: string;
+  created_at: string;
+}
+
+interface SharedReportRow {
+  id: string;
+  code: string;
+  panel: string;
+  status: string;
+  quality_status: string;
+  quality_issues: string[];
+  ocr_status: string;
+  ocr_preview: string;
+  display_name: string;
+  created_at: string;
+}
+
+function requireSupabase(): SupabaseClient {
+  if (!supabase) {
+    throw new Error(
+      "Supabase is not configured. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY.",
+    );
+  }
+  return supabase;
+}
+
+async function ensureAnonymousUser(client: SupabaseClient) {
+  const { data: sessionData, error: sessionError } = await client.auth.getSession();
+  if (sessionError) throw new Error(`Could not read the Supabase session: ${sessionError.message}`);
+  if (sessionData.session?.user) return sessionData.session.user.id;
+
+  const { data, error } = await client.auth.signInAnonymously();
+  if (error) throw new Error(`Could not start an anonymous Supabase session: ${error.message}`);
+  if (!data.user) throw new Error("Supabase did not return an authenticated user.");
+  return data.user.id;
+}
+
+async function saveDisplayName(client: SupabaseClient, userId: string, displayName: string) {
+  const { error } = await client.from("profiles").upsert({
+    id: userId,
+    display_name: displayName,
+    updated_at: new Date().toISOString(),
+  });
+  if (error) throw new Error(`Could not save the profile: ${error.message}`);
 }
 
 export async function createScanSession(file: File, panel: string) {
-  if (!isFirebaseConfigured || !firestore || !firebaseStorage) {
-    throw new Error("Firebase is not configured. Copy frontend/.env.example to frontend/.env.local.");
+  if (!isSupabaseConfigured) {
+    throw new Error("Supabase is not configured. Add its URL and public anon key to the frontend environment.");
   }
 
-  const uid = await ensureAnonymousUser();
+  const client = requireSupabase();
+  const userId = await ensureAnonymousUser(client);
   const displayName = window.localStorage.getItem("metricheck_display_name")?.trim() ?? "";
   if (displayName.length < 2) throw new Error("Enter your real name before uploading a scan.");
-  const scanRef = doc(collection(firestore, "scans"));
-  const safeFileName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
-  const imageRef = ref(firebaseStorage, `scans/${uid}/${scanRef.id}/${safeFileName}`);
-  const upload = await uploadBytes(imageRef, file, { contentType: file.type });
-  const imageUrl = await getDownloadURL(upload.ref);
-  await setDoc(scanRef, {
-    scanId: scanRef.id,
-    ownerUid: uid,
-    displayName,
-    productCategory: "packaged_food",
+  await saveDisplayName(client, userId, displayName);
+
+  const scanId = crypto.randomUUID();
+  const safeFileName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_") || "package-image";
+  const imagePath = `${userId}/${scanId}/${safeFileName}`;
+  const { error: uploadError } = await client.storage
+    .from(STORAGE_BUCKET)
+    .upload(imagePath, file, { contentType: file.type, upsert: false });
+  if (uploadError) throw new Error(`Could not store the image: ${uploadError.message}`);
+
+  const { error: scanError } = await client.from("scans").insert({
+    id: scanId,
+    owner_uid: userId,
+    display_name: displayName,
+    product_category: "packaged_food",
     status: "captured",
-    currentPanel: panel,
-    imageUrl,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
+    current_panel: panel,
+    image_path: imagePath,
   });
-  await addDoc(collection(scanRef, "events"), {
-    stage: "captured" satisfies ScanStage,
+  if (scanError) throw new Error(`Image stored, but the scan record could not be saved: ${scanError.message}`);
+
+  const { error: eventError } = await client.from("scan_events").insert({
+    scan_id: scanId,
+    owner_uid: userId,
+    stage: "captured",
     panel,
     message: "Panel uploaded from phone camera.",
-    createdAt: serverTimestamp(),
   });
-  return scanRef.id;
+  if (eventError) throw new Error(`Scan saved, but its capture event could not be recorded: ${eventError.message}`);
+  return scanId;
 }
 
 export async function addScanStage(scanId: string, stage: ScanStage, message: string) {
-  if (!firestore) throw new Error("Firestore is not configured.");
-  const scanRef = doc(firestore, "scans", scanId);
-  await setDoc(scanRef, { status: stage, updatedAt: serverTimestamp() }, { merge: true });
-  await addDoc(collection(scanRef, "events"), {
+  const client = requireSupabase();
+  const userId = await ensureAnonymousUser(client);
+  const { error: scanError } = await client
+    .from("scans")
+    .update({ status: stage, updated_at: new Date().toISOString() })
+    .eq("id", scanId);
+  if (scanError) throw new Error(`Could not update the scan stage: ${scanError.message}`);
+
+  const { error: eventError } = await client.from("scan_events").insert({
+    scan_id: scanId,
+    owner_uid: userId,
     stage,
     message,
-    createdAt: serverTimestamp(),
   });
+  if (eventError) throw new Error(`Could not record the scan event: ${eventError.message}`);
 }
 
-export async function analyseScanWithBackend(file: File, panel: string) {
+export async function analyseScanWithBackend(file: File, panel: string): Promise<AnalysisResult> {
   const formData = new FormData();
   formData.append("image", file);
   formData.append("panel", panel);
@@ -111,98 +161,140 @@ export async function analyseScanWithBackend(file: File, panel: string) {
     throw new Error(`Analysis failed (${response.status}): ${detail}`);
   }
 
-  return response.json() as Promise<{
-    quality: { status: string; issues: string[] };
-    ocr: { status: string; text: string };
-  }>;
+  return response.json() as Promise<AnalysisResult>;
 }
 
 function createReportCode() {
-  return Math.random().toString(36).slice(2, 8).toUpperCase();
+  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const randomValues = crypto.getRandomValues(new Uint8Array(6));
+  return Array.from(randomValues, (value) => alphabet[value % alphabet.length]).join("");
 }
 
 export async function publishSharedReport(file: File, panel: string) {
-  if (!isFirebaseConfigured || !firestore || !firebaseStorage) throw new Error("Firebase is not configured.");
+  const client = requireSupabase();
   const displayName = window.localStorage.getItem("metricheck_display_name")?.trim() ?? "";
   if (displayName.length < 2) throw new Error("Enter your real name before creating a report.");
-  const uid = await ensureAnonymousUser();
-  await setDoc(doc(firestore, "users", uid), {
-    displayName,
-    updatedAt: serverTimestamp(),
-  }, { merge: true });
+  const userId = await ensureAnonymousUser(client);
   const scanId = await createScanSession(file, panel);
+  await addScanStage(scanId, "quality_check", "Checking image quality and reading the label.");
   const analysis = await analyseScanWithBackend(file, panel);
   const code = createReportCode();
-  const reportRef = doc(collection(firestore, "sharedReports"));
-  await setDoc(reportRef, {
-    reportId: reportRef.id,
-    code,
-    ownerUid: uid,
+  const { data, error } = await client
+    .from("shared_reports")
+    .insert({
+      code,
+      owner_uid: userId,
+      scan_id: scanId,
+      display_name: displayName,
+      panel,
+      status: analysis.quality.status === "needs_retake" ? "action_needed" : "needs_human_review",
+      quality_status: analysis.quality.status,
+      quality_issues: analysis.quality.issues,
+      ocr_status: analysis.ocr.status,
+      ocr_preview: analysis.ocr.text.slice(0, 1000),
+    })
+    .select("id")
+    .single();
+  if (error) throw new Error(`Analysis completed, but the report could not be saved: ${error.message}`);
+
+  await addScanStage(
     scanId,
-    displayName,
-    panel,
-    status: analysis.quality.status === "needs_retake" ? "action_needed" : "needs_human_review",
-    qualityStatus: analysis.quality.status,
-    qualityIssues: analysis.quality.issues,
-    ocrStatus: analysis.ocr.status,
-    ocrPreview: analysis.ocr.text.slice(0, 1000),
-    createdAt: serverTimestamp(),
-  });
-  await addScanStage(scanId, "reading_label", `Analysis report ${code} created.`);
-  return { id: reportRef.id, code };
+    analysis.quality.status === "needs_retake" ? "action_needed" : "reading_label",
+    analysis.quality.issues[0] ?? `OCR status: ${analysis.ocr.status}. Text requires confirmation.`,
+  );
+  return { id: data.id as string, code };
 }
 
-export function subscribeToSharedReport(
-  code: string,
-  onChange: (report: SharedReport | null) => void,
-  onError: (error: Error) => void,
-) {
-  if (!firestore) {
-    onChange(null);
-    return () => undefined;
-  }
-  const reportsQuery = query(collection(firestore, "sharedReports"), where("code", "==", code.toUpperCase()));
-  return onSnapshot(
-    reportsQuery,
-    (snapshot) => {
-      const report = snapshot.docs[0];
-      onChange(report ? ({ id: report.id, ...report.data() } as SharedReport) : null);
-    },
-    onError,
-  );
+export async function lookupSharedReport(code: string): Promise<SharedReport | null> {
+  const client = requireSupabase();
+  if (code.trim().length !== 6) return null;
+  await ensureAnonymousUser(client);
+
+  const { data, error } = await client.rpc("get_shared_report", {
+    requested_code: code.trim().toUpperCase(),
+  });
+  if (error) throw new Error(`Could not look up the report: ${error.message}`);
+  const report = (data as SharedReportRow[] | null)?.[0];
+  if (!report) return null;
+  return {
+    id: report.id,
+    code: report.code,
+    panel: report.panel,
+    status: report.status,
+    qualityStatus: report.quality_status,
+    qualityIssues: report.quality_issues,
+    ocrStatus: report.ocr_status,
+    ocrPreview: report.ocr_preview,
+    displayName: report.display_name,
+    createdAt: report.created_at,
+  };
 }
 
 export function subscribeToUserScans(
   onChange: (scans: ScanRecord[]) => void,
   onError: (error: Error) => void,
 ) {
-  if (!isFirebaseConfigured || !firebaseAuth || !firestore) {
-    onChange([]);
+  if (!isSupabaseConfigured) {
+    onError(new Error("Supabase is not configured. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY."));
     return () => undefined;
   }
 
-  const db = firestore;
-  let unsubscribe: () => void = () => undefined;
+  const client = requireSupabase();
   let cancelled = false;
-  ensureAnonymousUser()
-    .then((uid) => {
+  let channel: RealtimeChannel | null = null;
+
+  async function loadScans(userId: string) {
+    const { data, error } = await client
+      .from("scans")
+      .select("id,panel,status,image_path,created_at")
+      .eq("owner_uid", userId)
+      .order("created_at", { ascending: false });
+    if (error) throw new Error(`Could not load scans: ${error.message}`);
+
+    const scans = await Promise.all((data as ScanRow[]).map(async (scan) => {
+      const { data: signedImage, error: signedUrlError } = await client.storage
+        .from(STORAGE_BUCKET)
+        .createSignedUrl(scan.image_path, SIGNED_URL_TTL_SECONDS);
+      if (signedUrlError) throw new Error(`Could not load a scan image: ${signedUrlError.message}`);
+      return {
+        id: scan.id,
+        panel: scan.panel,
+        status: scan.status,
+        imageUrl: signedImage.signedUrl,
+        createdAt: scan.created_at,
+      };
+    }));
+    if (!cancelled) onChange(scans);
+  }
+
+  void ensureAnonymousUser(client)
+    .then((userId) => {
       if (cancelled) return;
-      const scansQuery = query(collection(db, "scans"), where("ownerUid", "==", uid));
-      unsubscribe = onSnapshot(
-        scansQuery,
-        (snapshot) => {
-          const scans = snapshot.docs
-            .map((item) => ({ id: item.id, ...item.data() }) as ScanRecord)
-            .sort((left, right) => (right.createdAt?.toMillis?.() ?? 0) - (left.createdAt?.toMillis?.() ?? 0));
-          onChange(scans);
-        },
-        (error) => onError(error),
-      );
+      const refreshScans = () => {
+        void loadScans(userId).catch((error: unknown) => {
+          onError(error instanceof Error ? error : new Error("Could not load scan sessions."));
+        });
+      };
+      refreshScans();
+      channel = client
+        .channel(`scans:${userId}`)
+        .on(
+          "postgres_changes",
+          { event: "*", schema: "public", table: "scans", filter: `owner_uid=eq.${userId}` },
+          refreshScans,
+        )
+        .subscribe((status) => {
+          if (!cancelled && (status === "CHANNEL_ERROR" || status === "TIMED_OUT")) {
+            onError(new Error(`Supabase live scan updates failed: ${status}.`));
+          }
+        });
     })
-    .catch((error: unknown) => onError(error instanceof Error ? error : new Error("Could not read scan sessions.")));
+    .catch((error: unknown) => {
+      onError(error instanceof Error ? error : new Error("Could not start the Supabase session."));
+    });
 
   return () => {
     cancelled = true;
-    unsubscribe();
+    if (channel) void client.removeChannel(channel);
   };
 }

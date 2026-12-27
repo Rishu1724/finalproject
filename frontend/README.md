@@ -36,30 +36,32 @@ specific next action such as “Retake the back panel without glare” or “Cap
 a close-up of the net-quantity area.” It should not ask for every panel again
 when one targeted capture would resolve the uncertainty.
 
-With Firebase, the dashboard should subscribe to the scan session and event
-subcollection so phone uploads, quality checks, OCR progress, reviewer actions,
-and final results appear without a manual refresh.
+With Supabase, the dashboard subscribes to owner-scoped scan updates so phone
+uploads and quality-check stages appear without a manual refresh.
 
-The dashboard currently subscribes to the authenticated owner's `scans`
-collection and renders the latest session and evidence-stage counts in real
-time. Event-timeline rendering is the next UI increment; no compliance result
-is shown until approved rules and verified evidence exist.
+The dashboard subscribes to the authenticated owner's `scans` rows and
+renders the latest session and evidence-stage counts in real time.
 
-Firebase configuration belongs in `.env.local` using `.env.example` as the
-template. The client stores images in Firebase Storage and scan metadata/events
-in Firestore. Do not commit service-account credentials or private keys.
+### Supabase setup
 
-From the repository root, deploy the checked-in Firebase rules after installing
-the Firebase CLI and selecting project `finalyear-25144`:
+1. Create a Supabase project and copy its **Project URL** and **publishable
+   key** (or legacy `anon` key) into `VITE_SUPABASE_URL` and
+   `VITE_SUPABASE_ANON_KEY`. These are browser-safe keys; never use the
+   service-role key in frontend configuration.
+2. In **Authentication → Sign-in / Providers**, enable anonymous sign-ins.
+3. Run [`../supabase/schema.sql`](../supabase/schema.sql) in the Supabase SQL
+   Editor. It creates the private `scan-images` bucket, owner-scoped RLS
+   policies, scan/profile/report tables, a limited report-code lookup
+   function, and the Realtime publication entry for scans.
+4. Set the two `VITE_SUPABASE_*` values and `VITE_API_BASE_URL` in Netlify,
+   then trigger a new frontend deploy.
+5. Keep `CORS_ALLOWED_ORIGINS` on Render set to the exact Netlify site origin.
 
-```bash
-firebase use finalyear-25144
-firebase deploy --only firestore:rules,storage
-```
-
-Enable Anonymous Authentication, Firestore, and Storage in the Firebase
-console before testing a phone upload. The frontend configuration alone cannot
-enable those services.
+Images are uploaded directly to the private Supabase bucket under the
+authenticated user's ID. The browser requests short-lived signed URLs only
+for that owner's dashboard. The original image is separately submitted to
+the Render API for image-quality checks and candidate OCR. The project does
+not return an automatic legal compliance verdict.
 
 ### Phone and laptop surfaces
 
@@ -69,11 +71,13 @@ the laptop dashboard's **Phone report bridge** card. Only the generated report
 summary, image-quality state, OCR status, and recommended action are shared;
 the original image and private scan session remain protected.
 
-Phone mode does not subscribe to the private `scans` collection. Its Firebase
-operation is limited to creating the report summary after analysis.
+Phone mode does not subscribe to the private `scans` collection. It creates a
+report summary after analysis, and the dashboard retrieves only the limited
+summary fields through the Supabase report-code function.
 
-Phone capture requires a real name. The name is stored in `users/{uid}`, copied
-to the private scan record, and included in the shared report summary. Firebase
-Anonymous Authentication remains the technical account identity; the entered
-name is application profile data and should not be treated as identity
+Phone capture requires a real name. The name is stored in the user's Supabase
+`profiles` row, copied to the private scan record, and included in the shared
+report summary.
+Supabase anonymous authentication remains the technical account identity; the
+entered name is application profile data and should not be treated as identity
 verification.

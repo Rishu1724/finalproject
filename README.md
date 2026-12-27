@@ -132,7 +132,7 @@ controller, not an AI legal decision-maker.
 
 ### What the user will see
 
-The dashboard updates live through Firebase listeners:
+The dashboard updates live through Supabase Realtime:
 
 1. `Captured` — the phone uploaded a panel.
 2. `Checking image quality` — blur, glare, crop, orientation, and readability
@@ -239,7 +239,7 @@ not application code.
 The project is at the foundation and source-verification stage:
 
 - [ ] Backend application and API
-- [x] Frontend application foundation and Firebase evidence dashboard
+- [x] Frontend application foundation and Supabase evidence dashboard
 - [x] OCR and image-quality adapter foundation
 - [ ] Field normalization and evidence model
 - [ ] Deterministic compliance engine
@@ -249,10 +249,11 @@ The project is at the foundation and source-verification stage:
 - [ ] Exact official Legal Metrology PDF
 - [ ] Human verification of the downloaded FSSAI documents
 
-The current frontend milestone now reads the signed-in user's scan sessions
-from Firestore in real time. It shows the latest captured panel, current
-evidence stage, and truthful scan counts; it still does not display a legal
-pass/fail result before OCR and human-verified rules are available.
+The current frontend milestone stores private scan images in Supabase Storage
+and reads the signed-in user's scan sessions from Supabase Postgres in real
+time. It shows the latest captured panel, current evidence stage, and truthful
+scan counts; it still does not display a legal pass/fail result before OCR and
+human-verified rules are available.
 
 The phone upload now also calls the local FastAPI analyzer. It performs basic
 image-quality checks and attempts Tesseract OCR when that runtime is installed.
@@ -317,10 +318,14 @@ create a Netlify site and a Render web service from that repository.
    `https://your-site.netlify.app`, without a trailing slash) to the Render
    service's `CORS_ALLOWED_ORIGINS` environment variable. For a Netlify
    preview/custom domain, include each origin as a comma-separated value.
-5. Set the `VITE_FIREBASE_*` values from `frontend/.env.example` in Netlify.
-   Enable Firebase Anonymous Authentication, Firestore, and Storage, then
-   deploy the repository's Firebase rules separately as described in
-   [`frontend/README.md`](frontend/README.md).
+5. Set `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` from your Supabase
+   project in Netlify, along with `VITE_API_BASE_URL`. In Supabase, enable
+   anonymous sign-ins and run [`supabase/schema.sql`](supabase/schema.sql) in
+   the SQL Editor to create the private image bucket, tables, and access
+   policies. Never put a Supabase service-role key in Netlify.
+6. Trigger a new Netlify deploy after setting the variables. The current app
+   uses Supabase for anonymous sessions, private photo storage, scan records,
+   and report lookup; Render continues to analyze the uploaded image.
 
 The Render free service may sleep while idle, so the first API request can be
 delayed while it starts. Image analysis remains evidence-only and does not
@@ -341,6 +346,7 @@ produce a legal compliance verdict.
 
 | Date | Change | Reason | Files | Verification |
 | --- | --- | --- | --- | --- |
+| 2026-12-27 | Replaced Firebase client persistence with Supabase anonymous auth, private Storage, owner-scoped Postgres records, and report-code lookup. | Remove the app's dependency on Firebase while keeping image analysis on the Render API. | `frontend/src/lib/scanStore.ts`, `frontend/src/lib/supabase.ts`, `frontend/.env.example`, `supabase/schema.sql`, `frontend/README.md` | Frontend production build passed; run the SQL setup in Supabase before live testing. |
 | 2026-12-27 | Added Netlify and Render deployment configuration, deploy instructions, and environment-based API CORS origins. | Allow the frontend and API to be deployed separately without hard-coded production domains. | `netlify.toml`, `render.yaml`, `backend/app/main.py`, `README.md` | Frontend production build and backend CORS configuration checks passed. |
 | 2026-10-29 | Added real-name ownership records, Firebase Storage image persistence for phone reports, scan-to-report linkage, and stricter Firestore field rules. | Ensure every user scan has an identifiable owner, original image evidence, analysis record, and controlled database access. | `frontend/src/components/PhoneScanApp.tsx`, `frontend/src/lib/scanStore.ts`, `firestore.rules`, `storage.rules` | Frontend build and Firebase rule deployment required; anonymous auth remains the technical identity while the verified user-entered name is stored as profile data. |
 | 2026-10-29 | Reworked the phone capture control into an explicit camera/gallery action with preview and fallback guidance. | Make product capture reliable across Safari and Chrome when a local HTTP network URL restricts direct camera behavior. | `frontend/src/components/PhoneScanApp.tsx`, `frontend/src/styles.css` | Frontend build required; capture now uses a real file input triggered by a visible button. |
