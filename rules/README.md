@@ -36,3 +36,39 @@ permissioned, or derived from official source examples with their provenance
 recorded.
 
 Every rule change must also be recorded in the root `README.md`.
+
+## Active rule file format
+
+Place one JSON object per file in `rules/active/`. Required fields:
+
+```json
+{
+  "rule_id": "stable-rule-id",
+  "version": "1",
+  "title": "Short rule name",
+  "field": "label field",
+  "product_category": "packaged_food",
+  "panels": ["Back panel"],
+  "evidence_pattern": "reviewed regular expression",
+  "requirement": "Plain-language requirement verified from the source",
+  "authority": "Official issuing authority",
+  "source_title": "Exact regulation or Gazette title",
+  "provision": "Exact clause or paragraph reference",
+  "source_url": "https://official-government-domain/document.pdf",
+  "verification_status": "human_verified",
+  "reviewer": "Reviewer record",
+  "verified_at": "YYYY-MM-DD"
+}
+```
+
+The API validates the source domain, required source metadata, applicability,
+and evidence pattern before using a rule. A missing OCR match is a potential
+failure: it is reported as `flagged` and requires human review. It is not a
+final legal finding because OCR can miss visible text or the declaration can
+appear on another package panel. Do not add rules until the exact current
+source provision, dates, exceptions, and test cases have been checked by a
+human reviewer.
+
+There are currently no active rule JSON files. Until that changes, reports
+must show `needs_human_review` and explain that no applicable approved rules
+were run.

@@ -47,6 +47,26 @@ reproduce the result.
 - Compare old and revised inspection results for change-impact simulation.
 - Provide guided mobile capture, image-quality feedback, panel completeness,
   and retake instructions.
+- Inspect an OCR-localized expiry-date region for measurable print
+  inconsistencies and preserve the measurements, warnings, and heatmap with
+  the existing scan analysis.
+
+## Expiry-date print evidence
+
+The current scan API localizes an expiry-date candidate from Tesseract word
+boxes, then uses OpenCV/NumPy to measure character stroke width normalized by
+height, character height, contrast, baseline, spacing, and nearby background
+texture. The API returns a cropped heatmap and explicit reasons when measured
+thresholds are crossed. Weak or unlocalized evidence becomes image-quality
+insufficiency or manual review, not an automatic counterfeit decision.
+
+An optional product reference ID can resolve only to a human-verified,
+provenance-recorded, SHA-256-checked reference image in the curated catalog.
+Reference date-text differences are surfaced for review because legitimate
+dates can differ by manufacturing batch. Without a verified reference, the
+report states that manufacturer verification is unavailable. The existing
+`analysis_result` JSON stores the complete result, so no second API or table is
+needed.
 
 ## Frontend responsibilities
 

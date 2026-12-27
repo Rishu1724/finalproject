@@ -1,6 +1,12 @@
 import { useRef, useState, type ChangeEvent } from "react";
 import { Icon } from "./Icon";
-import { publishSharedReport } from "../lib/scanStore";
+import { AnalysisReportDetails } from "./ReportLinkCard";
+import { ReviewDecisionForm } from "./ReviewDecisionForm";
+import {
+  publishSharedReport,
+  saveSharedReportReview,
+  type AnalysisResult,
+} from "../lib/scanStore";
 
 export interface PhoneScanAppProps {
   readonly onDesktopView: () => void;
@@ -9,7 +15,10 @@ export interface PhoneScanAppProps {
 export function PhoneScanApp({ onDesktopView }: PhoneScanAppProps) {
   const [image, setImage] = useState<File | null>(null);
   const [panel, setPanel] = useState("Front panel");
+  const [productReferenceId, setProductReferenceId] = useState("");
   const [reportCode, setReportCode] = useState("");
+  const [analysisResult, setAnalysisResult] = useState<AnalysisResult | null>(null);
+  const [reviewComplete, setReviewComplete] = useState(false);
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
   const [displayName, setDisplayName] = useState(() => localStorage.getItem("metricheck_display_name") ?? "");
@@ -23,6 +32,8 @@ export function PhoneScanApp({ onDesktopView }: PhoneScanAppProps) {
     const selected = event.target.files?.[0] ?? null;
     setImage(selected);
     setReportCode("");
+    setAnalysisResult(null);
+    setReviewComplete(false);
     setStatus(selected ? "Photo captured. Review it, then create the analysis report." : "");
   }
 
@@ -36,9 +47,12 @@ export function PhoneScanApp({ onDesktopView }: PhoneScanAppProps) {
     setBusy(true);
     setStatus("Uploading and preparing your report...");
     try {
-      const report = await publishSharedReport(image, panel);
+      const report = await publishSharedReport(image, panel, productReferenceId);
       setReportCode(report.code);
-      setStatus("Report ready. Enter this code on the laptop dashboard.");
+      setAnalysisResult(report.analysis);
+      setStatus(report.stageWarning
+        ? `Report is ready, but the scan timeline needs attention: ${report.stageWarning}`
+        : "Report ready. The full analysis is shown below.");
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "The report could not be created.");
     } finally {
@@ -68,6 +82,16 @@ export function PhoneScanApp({ onDesktopView }: PhoneScanAppProps) {
           <option>Ingredients and nutrition</option>
           <option>Side or bottom panel</option>
         </select>
+        <label className="field-label" htmlFor="phone-reference-id">Verified product reference ID (optional)</label>
+        <input
+          className="phone-name-input"
+          id="phone-reference-id"
+          maxLength={120}
+          onChange={(event) => setProductReferenceId(event.target.value)}
+          placeholder="Enter a catalog ID, if provided"
+          value={productReferenceId}
+        />
+        <small className="phone-field-help">Only matches a human-verified image configured on the analysis server.</small>
         <div className="phone-capture">
           <Icon name="camera" size={30} />
           <strong>{image ? image.name : "Take a label photo"}</strong>
@@ -83,7 +107,18 @@ export function PhoneScanApp({ onDesktopView }: PhoneScanAppProps) {
           <Icon name="sparkles" size={16} /> {busy ? "Analysing..." : "Create analysis report"}
         </button>
         {status && <p className="phone-status" role="status">{status}</p>}
-        {reportCode && <div className="report-code"><span>REPORT CODE</span><strong>{reportCode}</strong><small>Use this code on the laptop dashboard to view the generated analysis.</small></div>}
+        {reportCode && <div className="report-code"><span>REPORT CODE</span><strong>{reportCode}</strong><small>The full report is shown below and can also be opened from the laptop dashboard.</small></div>}
+        {analysisResult && <AnalysisReportDetails analysis={analysisResult} />}
+        {reportCode && analysisResult?.review_required && !reviewComplete && (
+          <ReviewDecisionForm
+            idPrefix={`phone-report-${reportCode}`}
+            onSave={async (decision, notes) => {
+              await saveSharedReportReview(reportCode, decision, notes);
+            }}
+            onSaved={() => setReviewComplete(true)}
+          />
+        )}
+        {reviewComplete && <p className="phone-status" role="status">Your review decision and notes were saved with the report.</p>}
       </section>
       <p className="phone-safety"><Icon name="shield" size={14} /> Images stay protected. Only the generated report summary is shared.</p>
     </main>

@@ -1,0 +1,11 @@
+.git
+.env*
+**/.env*
+**/.venv
+**/node_modules
+**/__pycache__
+**/*.pyc
+frontend/dist
+legal-sources/documents
+legal-sources/extracted-text
+data/images

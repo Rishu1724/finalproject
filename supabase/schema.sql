@@ -13,12 +13,43 @@ create table if not exists public.scans (
     check (status in ('captured', 'quality_check', 'reading_label', 'reconciling_evidence', 'action_needed')),
   current_panel text not null,
   image_path text not null,
+  ocr_text text not null default '',
+  analysis_result jsonb,
+  analysis_status text,
+  review_status text not null default 'not_required',
+  review_decision text,
+  review_notes text not null default '',
+  reviewed_at timestamptz,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
 
+alter table public.scans
+  add column if not exists ocr_text text not null default '',
+  add column if not exists analysis_result jsonb,
+  add column if not exists analysis_status text,
+  add column if not exists review_status text not null default 'not_required',
+  add column if not exists review_decision text,
+  add column if not exists review_notes text not null default '',
+  add column if not exists reviewed_at timestamptz;
+
+alter table public.scans
+  drop constraint if exists scans_review_decision_check,
+  add constraint scans_review_decision_check
+    check (
+      review_decision is null
+      or review_decision in (
+        'confirmed_expired',
+        'not_expired',
+        'suspected_print_tampering',
+        'unable_to_verify'
+      )
+    );
+
 create index if not exists scans_owner_created_idx
   on public.scans (owner_uid, created_at desc);
+create index if not exists scans_pending_review_idx
+  on public.scans (owner_uid, review_status, created_at desc);
 
 create table if not exists public.scan_events (
   id uuid primary key default gen_random_uuid(),
@@ -36,7 +67,7 @@ create index if not exists scan_events_scan_created_idx
 
 create table if not exists public.shared_reports (
   id uuid primary key default gen_random_uuid(),
-  code text not null unique check (char_length(code) = 6),
+  code text not null unique,
   owner_uid uuid not null references auth.users(id) on delete cascade,
   scan_id uuid not null references public.scans(id) on delete cascade,
   display_name text not null,
@@ -46,8 +77,51 @@ create table if not exists public.shared_reports (
   quality_issues text[] not null default '{}',
   ocr_status text not null,
   ocr_preview text not null default '',
+  ocr_text text not null default '',
+  analysis_result jsonb,
+  review_status text not null default 'not_required',
+  review_decision text,
+  review_notes text not null default '',
+  reviewed_at timestamptz,
   created_at timestamptz not null default now()
 );
+
+alter table public.shared_reports
+  add column if not exists ocr_text text not null default '',
+  add column if not exists analysis_result jsonb,
+  add column if not exists review_status text not null default 'not_required',
+  add column if not exists review_decision text,
+  add column if not exists review_notes text not null default '',
+  add column if not exists reviewed_at timestamptz;
+
+alter table public.shared_reports
+  drop constraint if exists shared_reports_review_decision_check,
+  add constraint shared_reports_review_decision_check
+    check (
+      review_decision is null
+      or review_decision in (
+        'confirmed_expired',
+        'not_expired',
+        'suspected_print_tampering',
+        'unable_to_verify'
+      )
+    );
+
+update public.shared_reports as reports
+set review_status = scans.review_status,
+    review_decision = scans.review_decision,
+    review_notes = scans.review_notes,
+    reviewed_at = scans.reviewed_at
+from public.scans as scans
+where reports.scan_id = scans.id
+  and reports.review_status = 'not_required'
+  and scans.review_status in ('pending', 'in_progress', 'completed');
+
+alter table public.shared_reports
+  drop constraint if exists shared_reports_code_check,
+  drop constraint if exists shared_reports_code_length_check,
+  add constraint shared_reports_code_length_check
+    check (char_length(code) in (6, 12));
 
 alter table public.profiles enable row level security;
 alter table public.scans enable row level security;
@@ -113,7 +187,8 @@ create policy "Users create their own shared reports"
     )
   );
 
-create or replace function public.get_shared_report(requested_code text)
+drop function if exists public.get_shared_report(text);
+create function public.get_shared_report(requested_code text)
 returns table (
   id uuid,
   code text,
@@ -123,6 +198,11 @@ returns table (
   quality_issues text[],
   ocr_status text,
   ocr_preview text,
+  ocr_text text,
+  analysis_result jsonb,
+  review_status text,
+  review_decision text,
+  review_notes text,
   display_name text,
   created_at timestamptz
 )
@@ -140,9 +220,15 @@ as $$
     reports.quality_issues,
     reports.ocr_status,
     reports.ocr_preview,
+    coalesce(nullif(reports.ocr_text, ''), scans.ocr_text, ''),
+    coalesce(reports.analysis_result, scans.analysis_result),
+    reports.review_status,
+    reports.review_decision,
+    reports.review_notes,
     reports.display_name,
     reports.created_at
   from public.shared_reports as reports
+  join public.scans as scans on scans.id = reports.scan_id
   where reports.code = upper(btrim(requested_code))
     and auth.uid() is not null
   limit 1;
@@ -150,6 +236,70 @@ $$;
 
 revoke all on function public.get_shared_report(text) from public, anon;
 grant execute on function public.get_shared_report(text) to authenticated;
+
+drop function if exists public.submit_shared_report_review(text, text, text);
+create function public.submit_shared_report_review(
+  requested_code text,
+  requested_decision text,
+  requested_notes text
+)
+returns table (
+  review_status text,
+  review_decision text,
+  review_notes text
+)
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  target_scan_id uuid;
+begin
+  if auth.uid() is null then
+    raise exception 'Authentication is required to submit a review.';
+  end if;
+  if requested_decision not in (
+    'confirmed_expired',
+    'not_expired',
+    'suspected_print_tampering',
+    'unable_to_verify'
+  ) then
+    raise exception 'The human review decision is invalid.';
+  end if;
+  if char_length(coalesce(requested_notes, '')) > 4000 then
+    raise exception 'Human review notes must be 4000 characters or fewer.';
+  end if;
+
+  update public.shared_reports as reports
+  set review_status = 'completed',
+      review_decision = requested_decision,
+      review_notes = btrim(coalesce(requested_notes, '')),
+      reviewed_at = now()
+  where reports.code = upper(btrim(requested_code))
+    and reports.review_status = 'pending'
+  returning reports.scan_id into target_scan_id;
+
+  if target_scan_id is null then
+    raise exception 'The report was not found or has already been reviewed.';
+  end if;
+
+  update public.scans as scans
+  set review_status = 'completed',
+      review_decision = requested_decision,
+      review_notes = btrim(coalesce(requested_notes, '')),
+      reviewed_at = now(),
+      updated_at = now()
+  where scans.id = target_scan_id;
+
+  return query
+  select reports.review_status, reports.review_decision, reports.review_notes
+  from public.shared_reports as reports
+  where reports.code = upper(btrim(requested_code));
+end;
+$$;
+
+revoke all on function public.submit_shared_report_review(text, text, text) from public, anon;
+grant execute on function public.submit_shared_report_review(text, text, text) to authenticated;
 
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
 values (

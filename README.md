@@ -69,8 +69,8 @@ guide the user instead of accepting one uncontrolled photograph:
 
 1. Select the product category and start a scan.
 2. Capture front, back, ingredients/nutrition, and side or bottom panels.
-3. Check image dimensions and overall brightness on the backend; blur,
-   cropping, and text-size checks are future work.
+3. Check image dimensions and overall brightness on the backend; the expiry
+   analysis also measures sharpness in the localized date region.
 4. Ask for a retake when an important panel is unreadable.
 5. Upload the accepted images to the backend for OCR and field extraction.
 6. Show highlighted evidence and let the user confirm important fields.
@@ -228,29 +228,63 @@ prototype; it is not yet an automated food-label compliance checker.
   receives the current owner's scan changes through Supabase Realtime and
   displays a short-lived signed image URL for the owner's saved image.
 - **Phone-to-dashboard report bridge:** after phone analysis, the user gets a
-  six-character report code. The dashboard looks up that code and displays
-  only the report summary, image-quality status, OCR status/text preview, and
-  recommended retake message. The report lookup does not make the image public.
+  12-character report code. The dashboard looks up the full structured report:
+  outcome, OCR text, candidate fields, image quality, findings, requirement vs.
+  detected text, rule versions, and official source references. The original
+  image remains private; the report code grants access to report text and must
+  be treated as a bearer credential.
 - **Image analysis API:** FastAPI accepts JPEG, PNG, and WebP uploads up to
   12 MB, rejects invalid/empty/unreadable uploads, measures image dimensions
-  and brightness, and attempts OCR with Tesseract when its Python package and
-  system runtime are available. OCR is candidate text, not confirmed label
-  data.
-- **Explicit uncertainty:** every analysis remains `needs_human_review`.
-  Weak dimensions or brightness can produce `needs_retake`; unreadable OCR or
-  missing rules never becomes an invented legal failure or pass.
+  and brightness, and runs Tesseract OCR when the system runtime is installed.
+  Full candidate OCR text and the complete analysis JSON are persisted on the
+  scan and report rows in Supabase.
+- **Expiry-date print inspection:** the existing scan API locates an expiry
+  date from OCR, measures character-level normalized stroke thickness,
+  height, contrast, baseline, spacing, and nearby background texture, and
+  returns an ROI heatmap plus reasons for any visual warning. It reports
+  `manual_verification_required` when no date or verified same-product
+  reference is available, and does not call visual differences proof of
+  counterfeiting. The complete result and heatmap are included in the existing
+  analysis JSON persisted to Supabase. A preprocessed local OCR retry can
+  recover date text missed in the full-image pass, and a joined-ink detector
+  flags possible overwriting across nearby printed lines while preserving
+  incomplete digit segmentation as a stated limitation.
+- **Use-by date check:** a clearly labeled day/month/year use-by date is
+  parsed using Indian day/month/year order and compared to the current India
+  date. A past date is reported as **appears expired**, with its parsed date
+  and reason, and sent for human confirmation. It is not a legal certification
+  or a counterfeit claim. Ambiguous, unlabelled, and month-only dates remain
+  manual-review cases.
+- **Working review and report flow:** the phone shows the complete report
+  after creating it and can save a human review decision against the report
+  code. The dashboard's Human review page loads pending owner scans and saves
+  reviewer outcome/notes. Report-code lookup also supports review for scans
+  created from a different phone/account session. Phone and dashboard reports
+  can be downloaded as PDFs with numbered review items, source/OCR details,
+  numeric print measurements, the highlighted heatmap, and reviewer fields.
+- **Curated product references:** an optional product-reference ID is matched
+  only against human-verified, hash-checked records in
+  `data/expiry_references/manifest.json`. The catalog currently has no
+  reference images, so manufacturer verification is unavailable until
+  permissioned references with provenance are configured.
+- **Source-backed outcomes:** the deterministic evaluator runs only
+  human-verified rules in `rules/active/`. A missing required OCR match is
+  `flagged` and always pending human review; a pass requires all applicable
+  approved rules to match. Poor image quality, missing OCR, or no applicable
+  approved rules returns `needs_human_review`, never an invented legal result.
 - **Health and rule endpoints:** `GET /health` reports API availability.
-  `GET /api/v1/rules` returns an empty executable rules catalog until
-  source-linked rules have been human-verified.
+  `GET /api/v1/rules` lists only validated active rules. The catalog is
+  currently empty because source provisions still need human verification.
 
 ### Security and data boundaries
 
 - Supabase anonymous authentication provides the technical owner ID. The
   display name entered in phone mode is profile data, not identity
   verification.
-- Supabase Row Level Security scopes profiles, scans, events, report creation,
-  and source images to the authenticated owner. The report-code RPC exposes
-  only the limited summary fields needed by the dashboard.
+- Supabase Row Level Security scopes profiles, scans, events, OCR text,
+  analysis JSON, report creation, and source images to the authenticated owner.
+  The report-code RPC exposes the full report snapshot to a holder of its
+  12-character code; do not share that code publicly.
 - The Storage bucket is private. Do not make it public or put a Supabase
   service-role/secret key in frontend code, Netlify, or `.env.local`.
 - The uploaded image is sent from the browser to Supabase Storage and to the
@@ -261,13 +295,14 @@ prototype; it is not yet an automated food-label compliance checker.
 
 ### Not implemented yet
 
-- OCR is optional and depends on Tesseract being installed in the runtime.
-  OCR output is not normalized into confirmed product fields.
-- There are no active, human-verified executable compliance rules, so the
-  system cannot produce `passed` or `flagged` legal results.
-- Multi-panel scan sessions, in-device blur/glare/crop detection, targeted
-  adaptive retake recommendations, evidence-region highlighting, reviewer
-  decisions, and audit history are planned work.
+- Local OCR requires the Tesseract executable; the Render Docker image installs
+  it. OCR text remains candidate evidence, not confirmed product data.
+- There are no active, human-verified executable compliance rules, so current
+  scans remain `needs_human_review`. The evaluator/report supports `passed`
+  and `flagged` outcomes only after verified rules are added.
+- Multi-panel scan sessions, general-purpose blur/glare/crop detection, targeted
+  adaptive retake recommendations, evidence-region highlighting, and a
+  reviewer audit timeline are planned work.
 - Listing comparison, report management, rule authoring/approval/versioning,
   change-impact simulation, and evaluation metrics are currently placeholder
   or research workflows, not functioning application modules.
@@ -290,6 +325,7 @@ Use two terminal windows from the repository root.
 3. Start the backend:
 
    ```bash
+   brew install tesseract
    python3 -m pip install -r backend/requirements.txt
    python3 -m uvicorn backend.app.main:app --reload --host 127.0.0.1 --port 8000
    ```
@@ -307,10 +343,11 @@ Use two terminal windows from the repository root.
    `http://127.0.0.1:8000/health` returns `{"status":"ok","service":"metricheck-api"}`.
 
 For a full demo, capture a permitted sample image in phone mode, wait for the
-report code, enter the code in the dashboard, and confirm that the report
-summary and latest private scan appear. Check Supabase Storage and the
+report code, enter the code in the dashboard, and confirm the full OCR text,
+findings, and latest private scan appear. Check Supabase Storage and the
 `scans`, `scan_events`, and `shared_reports` tables to verify persistence.
-Tesseract may be unavailable; the report must still say `needs_human_review`.
+After changing the schema, run `supabase/schema.sql` again in Supabase so
+existing projects receive the analysis columns and updated report lookup.
 
 ## Documentation rule for future changes
 
@@ -330,7 +367,7 @@ For every implementation or configuration change:
 | Outcome | Meaning |
 | --- | --- |
 | `passed` | All applicable checks have sufficient evidence and pass. |
-| `flagged` | A verified applicable check fails with sufficient evidence. |
+| `flagged` | An approved applicable rule has a missing OCR match; a human must verify it against the package. |
 | `needs_human_review` | Evidence, applicability, or model output is uncertain. |
 | `discrepancy` | Package and listing values differ; this is not automatically a legal violation. |
 
@@ -353,6 +390,7 @@ rules/                           Approved executable rules and their tests
   tests/                         Tests for active and draft rules
 data/                            Local metadata and evaluation manifests
   images/                        Local-only evaluation images; never commit them
+  expiry_references/             Human-verified expiry-print reference catalog
 docs/                            Product direction and system architecture
 ```
 
@@ -368,23 +406,21 @@ The project is at the foundation and source-verification stage:
 - [x] Frontend application foundation and Supabase evidence dashboard
 - [x] OCR and image-quality adapter foundation
 - [ ] Field normalization and evidence model
-- [ ] Deterministic compliance engine
+- [x] Deterministic evaluator for explicitly approved rules
 - [ ] Review and audit workflow
 - [ ] Executable approved rules
 - [ ] Evaluation dataset and metrics
 - [ ] Exact official Legal Metrology PDF
 - [ ] Human verification of the downloaded FSSAI documents
 
-The current frontend milestone stores private scan images in Supabase Storage
-and reads the signed-in user's scan sessions from Supabase Postgres in real
-time. It shows the latest captured panel, current evidence stage, and truthful
-scan counts; it still does not display a legal pass/fail result before OCR and
-human-verified rules are available.
+The current frontend stores private scan images, complete candidate OCR, and
+analysis results in Supabase Postgres. It shows scan outcomes and pending
+human-review counts and renders source-linked rule comparisons in the report.
 
 The phone upload calls the configured FastAPI analyzer (local or Render). It
-performs basic image-quality checks and attempts Tesseract OCR when that runtime
-is installed. OCR output remains candidate evidence and must be confirmed
-before any future rule evaluation.
+performs basic image-quality checks, Tesseract OCR, and expiry-date print
+analysis when the date region can be localized. OCR and visual anomaly output
+remain candidate evidence and require confirmation against the package image.
 
 The three preserved FSSAI PDFs are present under
 `legal-sources/documents/`, but all remain
@@ -431,6 +467,8 @@ status must not be used by the compliance engine.
 The repository includes `netlify.toml` for the React/Vite frontend and
 `render.yaml` for the FastAPI backend. Push this repository to GitHub, then
 create a Netlify site and a Render web service from that repository.
+The Render Blueprint uses `backend/Dockerfile`, which installs the system
+Tesseract OCR runtime inside the API image.
 
 1. In Netlify, import the repository. The build settings are read from
    `netlify.toml`; set the frontend environment variables below under
@@ -457,6 +495,17 @@ The Render free service may sleep while idle, so the first API request can be
 delayed while it starts. Image analysis remains evidence-only and does not
 produce a legal compliance verdict.
 
+To enable same-product expiry-print comparisons, add permissioned reference
+images and human verification metadata to
+[`data/expiry_references/manifest.json`](data/expiry_references/manifest.json),
+then deploy the backend with those files. Enter the matching product reference
+ID in the scan form. Without a matching curated record, the report explicitly
+requires manual verification.
+
+After schema changes, rerun
+[`supabase/schema.sql`](supabase/schema.sql) in the Supabase SQL Editor to add
+the review columns and report-review RPC used by the new human-review screens.
+
 ## Key references
 
 - [Architecture](docs/ARCHITECTURE.md)
@@ -472,6 +521,10 @@ produce a legal compliance verdict.
 
 | Date | Change | Reason | Files | Verification |
 | --- | --- | --- | --- | --- |
+| 2026-12-27 | Show complete saved analysis reports on the dashboard and scan history, update dashboard state immediately after a saved scan, support read-only loading from schemas without review columns, and fix the shared-report SQL function delimiter. | Keep OCR, expiry findings, source comparisons, and review context visible after scanning while remaining readable on projects with the older scan schema. | `frontend/src/App.tsx`, `frontend/src/components/ScanDialog.tsx`, `frontend/src/lib/scanStore.ts`, `supabase/schema.sql`, `README.md` | Frontend production build and all 21 backend unit tests passed; the local dashboard loaded four saved scans and four review forms without a scan-load or migration warning. No review decision was submitted and the SQL was not run against the remote Supabase project. |
+| 2026-12-27 | Added labeled use-by date expiration assessment, fixed OCR word-order date localization, added rotated character-region segmentation, made phone reports show the analysis inline, and implemented owner and report-code human-review queues with persisted decisions/notes. | Correctly handle rotated package date print, explain when an OCR-detected date appears expired, and provide an actual human-review workflow rather than a static placeholder. | `backend/app/expiry_tampering.py`, `backend/app/main.py`, `backend/tests/test_expiry_tampering.py`, `backend/tests/test_rule_evaluation.py`, `frontend/src/App.tsx`, `frontend/src/lib/scanStore.ts`, `frontend/src/components/PhoneScanApp.tsx`, `frontend/src/components/ReportLinkCard.tsx`, `frontend/src/components/HumanReviewQueue.tsx`, `frontend/src/components/ReviewDecisionForm.tsx`, `frontend/src/components/ExpiryTamperingReport.tsx`, `frontend/src/components/ScanDialog.tsx`, `frontend/src/styles.css`, `supabase/schema.sql`, `README.md`, `backend/README.md`, `frontend/README.md` | All 18 backend tests, frontend production build/type-check, Python compile/dependency check, diff validation, and running local API test passed. The supplied prior photo returned OCR date `17/01/26` (`2026-01-17`), `appears_expired`, and a human-review requirement. Updated Supabase SQL must still be applied to enable persistent review actions. |
+| 2026-12-27 | Added localized preprocessed OCR retry, joined-ink overprint detection and heatmap region for obstructed date stamps; added downloadable PDF reports with numbered review items, measurements, OCR findings, source references, and reviewer fields. | Detect and clearly document suspected overwriting in a low-resolution portrait package photo and make the review evidence easy to share without claiming proof of tampering. | `backend/app/expiry_tampering.py`, `backend/app/main.py`, `backend/tests/test_expiry_tampering.py`, `frontend/src/lib/scanStore.ts`, `frontend/src/components/ExpiryTamperingReport.tsx`, `frontend/src/components/ReportLinkCard.tsx`, `frontend/src/lib/reportPdf.ts`, `frontend/src/styles.css`, `frontend/package.json`, `frontend/package-lock.json`, `README.md`, `backend/README.md`, `frontend/README.md` | All 21 backend tests, Python syntax/dependency checks, frontend production build/type-check, diff validation, exact-photo API analysis, and PDF generation passed. The 3-page PDF includes review items 1-3. Exact photo returns `medium_suspicion`, OCR candidate `28-11-2026` without an identifiable expiry label, and a measured joined-ink region (1326 px² vs 217 px² nearby median; 59 px vs 23 px median height); human verification remains required. |
+| 2026-12-27 | Persisted full OCR and analysis JSON, added approved-rule outcomes with flagged human-review reports and source comparisons, expanded phone/desktop reports, and installed Tesseract in the Render Docker image; report codes are now 12 characters while legacy six-character codes remain readable. | Keep extracted text and every finding in Supabase, make source-backed mismatches reviewable, and protect the expanded report data. | `backend/app/main.py`, `backend/tests/test_rule_evaluation.py`, `backend/Dockerfile`, `.dockerignore`, `render.yaml`, `frontend/src/lib/scanStore.ts`, `frontend/src/components/ScanDialog.tsx`, `frontend/src/components/ReportLinkCard.tsx`, `frontend/src/styles.css`, `supabase/schema.sql`, `README.md`, `backend/README.md`, `frontend/README.md`, `rules/README.md` | Five backend unit tests, Python syntax check, frontend production build, and synthetic-image Tesseract/API check passed. Docker image build was unavailable because the Docker daemon was not running; the Supabase schema still must be applied to the project. |
 | 2026-12-27 | Aligned the dashboard scan query with the Supabase `current_panel` column. | The deployed dashboard was requesting a nonexistent `scans.panel` column and could not load stored scans. | `frontend/src/lib/scanStore.ts`, `README.md` | Frontend production build and type-check passed. |
 | 2026-12-27 | Fixed Supabase client initialization when the project URL is mistakenly entered with `/rest/v1`; replaced real project values in the env example with placeholders and clarified URL setup. | Resolve anonymous sign-in URL errors without exposing project-specific configuration in the template. | `frontend/src/lib/supabase.ts`, `frontend/.env.example`, `frontend/README.md`, `README.md` | Frontend production build and URL normalization checks passed. |
 | 2026-12-27 | Expanded the root README with an implementation-accurate feature inventory, security/data boundaries, local setup and demo steps, and a mandatory documentation workflow. | Make project capabilities, current limitations, and future documentation expectations clear to contributors and reviewers. | `README.md` | Documentation reviewed against frontend, backend, Supabase schema, and deployment configuration; no build required. |

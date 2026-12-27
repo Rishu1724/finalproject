@@ -1,16 +1,20 @@
 import { useState } from "react";
 import { Icon } from "./Icon";
-import { addScanStage, analyseScanWithBackend, createScanSession } from "../lib/scanStore";
+import { addScanStage, analyseScanWithBackend, createScanSession, saveScanAnalysis, type AnalysisResult, type ScanRecord } from "../lib/scanStore";
+import { AnalysisReportDetails } from "./ReportLinkCard";
 
 export interface ScanDialogProps {
   readonly onClose: () => void;
+  readonly onScanSaved: (scan: ScanRecord) => void;
 }
 
-export function ScanDialog({ onClose }: ScanDialogProps) {
+export function ScanDialog({ onClose, onScanSaved }: ScanDialogProps) {
   const [panel, setPanel] = useState("Front panel");
+  const [productReferenceId, setProductReferenceId] = useState("");
   const [image, setImage] = useState<File | null>(null);
   const [status, setStatus] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [analysisResult, setAnalysisResult] = useState<AnalysisResult | null>(null);
 
   async function analyse() {
     if (!image) return;
@@ -21,14 +25,34 @@ export function ScanDialog({ onClose }: ScanDialogProps) {
       setStatus("Checking image quality...");
       await addScanStage(scanId, "quality_check", "Image quality checks are queued.");
       setStatus("Reading label with OCR...");
-      const analysis = await analyseScanWithBackend(image, panel);
+      const analysis = await analyseScanWithBackend(image, panel, productReferenceId);
+      setAnalysisResult(analysis);
+      await saveScanAnalysis(scanId, analysis);
+      const nextStage = analysis.quality.status === "needs_retake" || analysis.review_required
+        ? "action_needed"
+        : "reconciling_evidence";
+      onScanSaved({
+        id: scanId,
+        panel,
+        status: nextStage,
+        analysisStatus: analysis.status,
+        reviewStatus: analysis.review_required ? "pending" : "not_required",
+        reviewDecision: null,
+        reviewNotes: "",
+        displayName: window.localStorage.getItem("metricheck_display_name")?.trim() ?? "",
+        analysis,
+        createdAt: analysis.captured_at,
+      });
       await addScanStage(
         scanId,
-        analysis.quality.status === "needs_retake" ? "action_needed" : "reading_label",
-        analysis.quality.issues[0] ?? `OCR status: ${analysis.ocr.status}. Text requires confirmation.`,
+        nextStage,
+        analysis.findings[0]?.explanation ?? `Analysis status: ${analysis.status}.`,
       );
-      setStatus("Evidence saved. OCR is a candidate, not a legal decision.");
-      onClose();
+      setStatus(
+        analysis.status === "flagged"
+          ? "Potential rule discrepancy flagged and saved for human review."
+          : "Evidence and OCR results saved. Review the report before making a decision.",
+      );
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "The scan could not be saved.");
     } finally {
@@ -50,6 +74,16 @@ export function ScanDialog({ onClose }: ScanDialogProps) {
           <option>Ingredients and nutrition</option>
           <option>Side or bottom panel</option>
         </select>
+        <label className="field-label reference-id-label" htmlFor="product-reference-id">Verified product reference ID (optional)</label>
+        <input
+          className="reference-id-input"
+          id="product-reference-id"
+          maxLength={120}
+          onChange={(event) => setProductReferenceId(event.target.value)}
+          placeholder="Enter a catalog ID, if provided"
+          value={productReferenceId}
+        />
+        <small className="reference-id-help">Used only when a human-verified reference image is configured on the analysis server.</small>
         <label className="mobile-drop">
           <Icon name="camera" size={25} />
           <strong>{image?.name || "Take a photo or choose an image"}</strong>
@@ -58,7 +92,8 @@ export function ScanDialog({ onClose }: ScanDialogProps) {
         </label>
         <div className="quality-note"><Icon name="shield" size={16} /><span>Unreadable evidence becomes <b>Needs human review</b>, never an automatic violation.</span></div>
         {status && <p className="dialog-status">{status}</p>}
-        <button className="button primary-button" disabled={!image || isSubmitting} onClick={analyse} type="button"><Icon name="sparkles" size={16} /> {isSubmitting ? "Saving scan..." : "Analyse evidence"}</button>
+        <button className="button primary-button" disabled={!image || isSubmitting || analysisResult !== null} onClick={analyse} type="button"><Icon name="sparkles" size={16} /> {isSubmitting ? "Saving scan..." : analysisResult ? "Analysis saved" : "Analyse evidence"}</button>
+        {analysisResult && <AnalysisReportDetails analysis={analysisResult} />}
       </section>
     </div>
   );
