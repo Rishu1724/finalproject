@@ -651,6 +651,54 @@ export async function saveSharedReportReview(
   };
 }
 
+export async function compressImageForUpload(file: File, maxDimension = 1600): Promise<File> {
+  if (!file.type.startsWith("image/") || file.size <= 350 * 1024) {
+    return file;
+  }
+  try {
+    const objectUrl = URL.createObjectURL(file);
+    try {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const element = new Image();
+        element.onload = () => resolve(element);
+        element.onerror = () => reject(new Error("Could not decode image"));
+        element.src = objectUrl;
+      });
+      const longest = Math.max(img.naturalWidth, img.naturalHeight);
+      if (!longest) return file;
+      const scale = longest > maxDimension ? maxDimension / longest : 1;
+      const targetWidth = Math.max(1, Math.round(img.naturalWidth * scale));
+      const targetHeight = Math.max(1, Math.round(img.naturalHeight * scale));
+      const canvas = document.createElement("canvas");
+      canvas.width = targetWidth;
+      canvas.height = targetHeight;
+      const context = canvas.getContext("2d");
+      if (!context) return file;
+      context.drawImage(img, 0, 0, targetWidth, targetHeight);
+      const blob = await new Promise<Blob | null>((resolve) => {
+        canvas.toBlob(resolve, "image/jpeg", 0.85);
+      });
+      if (!blob || blob.size >= file.size) return file;
+      const baseName = file.name.replace(/\.[^.]+$/, "") || "package-image";
+      return new File([blob], `${baseName}.jpg`, {
+        type: "image/jpeg",
+        lastModified: Date.now(),
+      });
+    } finally {
+      URL.revokeObjectURL(objectUrl);
+    }
+  } catch {
+    return file;
+  }
+}
+
+export function warmUpAnalysisApi() {
+  const apiBaseUrl = (import.meta.env.VITE_API_BASE_URL ?? `http://${window.location.hostname}:8000`)
+    .trim()
+    .replace(/\/+$/, "");
+  void fetch(`${apiBaseUrl}/health`, { method: "GET" }).catch(() => undefined);
+}
+
 export async function analyseScanWithBackend(
   file: File,
   panel: string,
@@ -666,17 +714,28 @@ export async function analyseScanWithBackend(
   const apiBaseUrl = (import.meta.env.VITE_API_BASE_URL ?? `http://${window.location.hostname}:8000`)
     .trim()
     .replace(/\/+$/, "");
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 90000);
   let response: Response;
   try {
     response = await fetch(`${apiBaseUrl}/api/v1/scans/analyze`, {
       method: "POST",
       body: formData,
+      signal: controller.signal,
     });
   } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") {
+      throw new Error(
+        `The analysis API at ${apiBaseUrl} timed out after 90 seconds. It may have been waking up — please try once more.`,
+        { cause: error },
+      );
+    }
     throw new Error(
       `Could not reach the analysis API at ${apiBaseUrl}. Check that the Render service is running, its URL is correct, and CORS_ALLOWED_ORIGINS includes ${window.location.origin}.`,
       { cause: error },
     );
+  } finally {
+    window.clearTimeout(timeout);
   }
   if (!response.ok) {
     const detail = await response.text();
@@ -697,24 +756,33 @@ export async function publishSharedReport(
   panel: string,
   productReferenceId = "",
   pairingCode = "",
+  onProgress?: (message: string) => void,
 ) {
   const client = requireSupabase();
   const displayName = window.localStorage.getItem("metricheck_display_name")?.trim() ?? "";
   if (displayName.length < 2) throw new Error("Enter your real name before creating a report.");
   const userId = await ensureAnonymousUser(client);
-  const pairing = pairingCode.trim()
-    ? await resolveScanPairingWithClient(client, pairingCode)
-    : null;
+
+  onProgress?.("Optimizing photo for fast upload...");
+  const [uploadFile, pairing, priorScanHistory] = await Promise.all([
+    compressImageForUpload(file),
+    pairingCode.trim()
+      ? resolveScanPairingWithClient(client, pairingCode)
+      : Promise.resolve(null),
+    getScanHistorySummary(),
+  ]);
   if (pairingCode.trim() && !pairing) {
     throw new Error("The laptop pairing code expired or was disconnected. Connect again before scanning.");
   }
-  const priorScanHistory = await getScanHistorySummary();
-  const scan = await createScanSession(file, panel);
-  await addScanStage(scan.id, "quality_check", "Checking image quality and reading the label.");
-  const analysis = addScanHistorySummary(
-    await analyseScanWithBackend(file, panel, productReferenceId),
-    priorScanHistory,
-  );
+
+  onProgress?.("Uploading photo and running OCR analysis...");
+  const [scan, rawAnalysis] = await Promise.all([
+    createScanSession(uploadFile, panel),
+    analyseScanWithBackend(uploadFile, panel, productReferenceId),
+  ]);
+  const analysis = addScanHistorySummary(rawAnalysis, priorScanHistory);
+
+  onProgress?.("Saving report and syncing to your laptop...");
   await saveScanAnalysis(scan.id, analysis);
   const code = createReportCode();
   const { data, error } = await client

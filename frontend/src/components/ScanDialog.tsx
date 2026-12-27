@@ -4,10 +4,12 @@ import {
   addScanHistorySummary,
   addScanStage,
   analyseScanWithBackend,
+  compressImageForUpload,
   createScanSession,
   getScanHistorySummary,
   loadDisplayName,
   saveScanAnalysis,
+  warmUpAnalysisApi,
   type AnalysisResult,
   type ScanRecord,
 } from "../lib/scanStore";
@@ -34,6 +36,10 @@ export function ScanDialog({ onClose, onScanSaved }: ScanDialogProps) {
     () => image ? URL.createObjectURL(image) : null,
     [image],
   );
+
+  useEffect(() => {
+    warmUpAnalysisApi();
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -66,18 +72,18 @@ export function ScanDialog({ onClose, onScanSaved }: ScanDialogProps) {
     }
     window.localStorage.setItem("metricheck_display_name", normalizedDisplayName);
     setIsSubmitting(true);
-    setStatus("Checking previous saved cases...");
+    setStatus("Optimizing photo for fast upload...");
     try {
-      const priorScanHistory = await getScanHistorySummary();
-      setStatus("Uploading evidence...");
-      const scan = await createScanSession(image, panel);
-      setStatus("Checking image quality...");
-      await addScanStage(scan.id, "quality_check", "Image quality checks are queued.");
-      setStatus("Reading label with OCR...");
-      const analysis = addScanHistorySummary(
-        await analyseScanWithBackend(image, panel, productReferenceId),
-        priorScanHistory,
-      );
+      const [uploadFile, priorScanHistory] = await Promise.all([
+        compressImageForUpload(image),
+        getScanHistorySummary(),
+      ]);
+      setStatus("Uploading photo and running OCR analysis...");
+      const [scan, rawAnalysis] = await Promise.all([
+        createScanSession(uploadFile, panel),
+        analyseScanWithBackend(uploadFile, panel, productReferenceId),
+      ]);
+      const analysis = addScanHistorySummary(rawAnalysis, priorScanHistory);
       setAnalysisResult(analysis);
       await saveScanAnalysis(scan.id, analysis);
       const nextStage = analysis.quality.status === "needs_retake" || analysis.review_required

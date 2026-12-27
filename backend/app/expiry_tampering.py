@@ -677,7 +677,7 @@ def _localized_expiry_label_date_candidate(
         oriented = image if rotation == 0 else image.rotate(rotation, expand=True)
         rgb = np.asarray(oriented.convert("RGB"))
         height, width = rgb.shape[:2]
-        scale = min(2.0, 2800.0 / max(width, height))
+        scale = min(2.0, 1600.0 / max(width, height))
         resized = cv2.resize(
             cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY),
             (max(1, round(width * scale)), max(1, round(height * scale))),

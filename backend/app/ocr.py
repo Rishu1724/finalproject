@@ -162,13 +162,33 @@ def _candidate_score(data: dict[str, list[Any]], text: str) -> float:
     return base_score
 
 
+def _is_strong_label_match(data: dict[str, list[Any]], text: str) -> bool:
+    if not text:
+        return False
+    confidences: list[float] = []
+    for token, value in zip(data.get("text", []), data.get("conf", [])):
+        if len("".join(character for character in str(token) if character.isalnum())) < 2:
+            continue
+        try:
+            confidence = float(value)
+        except (TypeError, ValueError):
+            continue
+        if confidence >= 0:
+            confidences.append(confidence)
+    if len(confidences) < 6:
+        return False
+    mean_confidence = sum(confidences) / len(confidences)
+    keyword_hits = len(LABEL_KEYWORD_PATTERN.findall(text))
+    return mean_confidence >= 76.0 and keyword_hits >= 2
+
+
 def _ocr_variants(image: Image.Image) -> list[tuple[Image.Image, float, str, int]]:
     variants: list[tuple[Image.Image, float, str, int]] = []
     for rotation in (0, 90, 180, 270):
         oriented = image if rotation == 0 else image.rotate(rotation, expand=True)
         rgb = np.asarray(oriented.convert("RGB"))
         height, width = rgb.shape[:2]
-        scale = min(2.0, 2400.0 / max(width, height))
+        scale = min(2.0, 1600.0 / max(width, height))
         resized_width = max(1, round(width * scale))
         resized_height = max(1, round(height * scale))
         gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
@@ -179,7 +199,7 @@ def _ocr_variants(image: Image.Image) -> list[tuple[Image.Image, float, str, int
             (resized_width, resized_height),
             interpolation=cv2.INTER_CUBIC if scale > 1 else cv2.INTER_AREA,
         )
-        denoised = cv2.bilateralFilter(enlarged, 5, 40, 40)
+        denoised = cv2.GaussianBlur(enlarged, (3, 3), 0)
         enhanced = cv2.createCLAHE(clipLimit=2.2, tileGridSize=(8, 8)).apply(denoised)
         block_size = max(15, (min(resized_width, resized_height) // 24) | 1)
         thresholded = cv2.adaptiveThreshold(
@@ -239,6 +259,8 @@ def recognize_label(image: Image.Image) -> OCRResult:
         score = _candidate_score(mapped_data, candidate_text)
         if best is None or score > best[0]:
             best = (score, candidate_text, mapped_data)
+        if _is_strong_label_match(mapped_data, candidate_text):
+            break
 
     if best is None:
         error_detail = "; ".join(tesseract_errors) or "Tesseract returned no usable OCR result."

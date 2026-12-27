@@ -9,6 +9,7 @@ import {
   publishSharedReport,
   resolveScanPairing,
   saveSharedReportReview,
+  warmUpAnalysisApi,
   type AnalysisResult,
 } from "../lib/scanStore";
 
@@ -49,6 +50,10 @@ export function PhoneScanApp({ onDesktopView }: PhoneScanAppProps) {
     () => image ? URL.createObjectURL(image) : null,
     [image],
   );
+
+  useEffect(() => {
+    warmUpAnalysisApi();
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -189,7 +194,13 @@ export function PhoneScanApp({ onDesktopView }: PhoneScanAppProps) {
     setBusy(true);
     setStatus("Uploading and preparing your report...");
     try {
-      const report = await publishSharedReport(image, panel, productReferenceId, pairingConnected ? pairingCode : "");
+      const report = await publishSharedReport(
+        image,
+        panel,
+        productReferenceId,
+        pairingConnected ? pairingCode : "",
+        (progressMessage) => setStatus(progressMessage),
+      );
       setReportCode(report.code);
       setAnalysisResult(report.analysis);
       if (report.analysis.ocr.status !== "completed") {
