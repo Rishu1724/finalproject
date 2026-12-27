@@ -299,6 +299,33 @@ status must not be used by the compliance engine.
   evidence in both the API and UI.
 - Do not report accuracy or compliance results from unverified data.
 
+## Deploying to Netlify and Render
+
+The repository includes `netlify.toml` for the React/Vite frontend and
+`render.yaml` for the FastAPI backend. Push this repository to GitHub, then
+create a Netlify site and a Render web service from that repository.
+
+1. In Netlify, import the repository. The build settings are read from
+   `netlify.toml`; set the frontend environment variables below under
+   **Site configuration → Environment variables**.
+2. In Render, create a **Blueprint** from the repository and deploy the
+   `metricheck-api` service from `render.yaml`.
+3. Copy the deployed Render service URL (for example,
+   `https://metricheck-api.onrender.com`) into Netlify as
+   `VITE_API_BASE_URL`, without a trailing slash, then trigger a new deploy.
+4. Add the exact Netlify site origin (for example,
+   `https://your-site.netlify.app`, without a trailing slash) to the Render
+   service's `CORS_ALLOWED_ORIGINS` environment variable. For a Netlify
+   preview/custom domain, include each origin as a comma-separated value.
+5. Set the `VITE_FIREBASE_*` values from `frontend/.env.example` in Netlify.
+   Enable Firebase Anonymous Authentication, Firestore, and Storage, then
+   deploy the repository's Firebase rules separately as described in
+   [`frontend/README.md`](frontend/README.md).
+
+The Render free service may sleep while idle, so the first API request can be
+delayed while it starts. Image analysis remains evidence-only and does not
+produce a legal compliance verdict.
+
 ## Key references
 
 - [Architecture](docs/ARCHITECTURE.md)
@@ -314,6 +341,7 @@ status must not be used by the compliance engine.
 
 | Date | Change | Reason | Files | Verification |
 | --- | --- | --- | --- | --- |
+| 2026-12-27 | Added Netlify and Render deployment configuration, deploy instructions, and environment-based API CORS origins. | Allow the frontend and API to be deployed separately without hard-coded production domains. | `netlify.toml`, `render.yaml`, `backend/app/main.py`, `README.md` | Frontend production build and backend CORS configuration checks passed. |
 | 2026-10-29 | Added real-name ownership records, Firebase Storage image persistence for phone reports, scan-to-report linkage, and stricter Firestore field rules. | Ensure every user scan has an identifiable owner, original image evidence, analysis record, and controlled database access. | `frontend/src/components/PhoneScanApp.tsx`, `frontend/src/lib/scanStore.ts`, `firestore.rules`, `storage.rules` | Frontend build and Firebase rule deployment required; anonymous auth remains the technical identity while the verified user-entered name is stored as profile data. |
 | 2026-10-29 | Reworked the phone capture control into an explicit camera/gallery action with preview and fallback guidance. | Make product capture reliable across Safari and Chrome when a local HTTP network URL restricts direct camera behavior. | `frontend/src/components/PhoneScanApp.tsx`, `frontend/src/styles.css` | Frontend build required; capture now uses a real file input triggered by a visible button. |
 | 2026-10-29 | Removed the private scan-session listener from phone mode so the phone surface only creates the report summary it needs. | Enforce the phone/laptop data boundary in runtime behavior, not only in the visual UI. | `frontend/src/App.tsx` | Frontend build passed; phone route no longer subscribes to the private `scans` collection. |
