@@ -273,6 +273,24 @@ async function saveDisplayName(client: SupabaseClient, userId: string, displayNa
   if (error) throw new Error(`Could not save the profile: ${error.message}`);
 }
 
+export async function loadDisplayName() {
+  const client = requireSupabase();
+  const userId = await ensureAnonymousUser(client);
+  const { data, error } = await client
+    .from("profiles")
+    .select("display_name")
+    .eq("id", userId)
+    .maybeSingle();
+  if (error) throw new Error(`Could not load the saved profile name: ${error.message}`);
+
+  const savedName = data?.display_name?.trim();
+  if (savedName) {
+    window.localStorage.setItem("metricheck_display_name", savedName);
+    return savedName;
+  }
+  return window.localStorage.getItem("metricheck_display_name")?.trim() ?? "";
+}
+
 export async function createScanSession(file: File, panel: string) {
   if (!isSupabaseConfigured) {
     throw new Error("Supabase is not configured. Add its URL and public anon key to the frontend environment.");

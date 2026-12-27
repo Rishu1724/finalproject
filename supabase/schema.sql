@@ -117,6 +117,30 @@ where reports.scan_id = scans.id
   and reports.review_status = 'not_required'
   and scans.review_status in ('pending', 'in_progress', 'completed');
 
+create or replace function public.sync_shared_report_review_from_scan()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  update public.shared_reports as reports
+  set review_status = new.review_status,
+      review_decision = new.review_decision,
+      review_notes = new.review_notes,
+      reviewed_at = new.reviewed_at
+  where reports.scan_id = new.id;
+  return new;
+end;
+$$;
+
+drop trigger if exists sync_shared_report_review_from_scan on public.scans;
+create trigger sync_shared_report_review_from_scan
+after update of review_status, review_decision, review_notes, reviewed_at
+on public.scans
+for each row
+execute function public.sync_shared_report_review_from_scan();
+
 alter table public.shared_reports
   drop constraint if exists shared_reports_code_check,
   drop constraint if exists shared_reports_code_length_check,

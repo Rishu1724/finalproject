@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Icon } from "./Icon";
-import { addScanStage, analyseScanWithBackend, createScanSession, saveScanAnalysis, type AnalysisResult, type ScanRecord } from "../lib/scanStore";
+import { addScanStage, analyseScanWithBackend, createScanSession, loadDisplayName, saveScanAnalysis, type AnalysisResult, type ScanRecord } from "../lib/scanStore";
 import { AnalysisReportDetails } from "./ReportLinkCard";
 
 export interface ScanDialogProps {
@@ -16,8 +16,26 @@ export function ScanDialog({ onClose, onScanSaved }: ScanDialogProps) {
   const [productReferenceId, setProductReferenceId] = useState("");
   const [image, setImage] = useState<File | null>(null);
   const [status, setStatus] = useState("");
+  const [profileLoadError, setProfileLoadError] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [analysisResult, setAnalysisResult] = useState<AnalysisResult | null>(null);
+  const displayNameEdited = useRef(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    void loadDisplayName()
+      .then((savedName) => {
+        if (!cancelled && !displayNameEdited.current && savedName) setDisplayName(savedName);
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) {
+          setProfileLoadError(error instanceof Error ? error.message : "Could not load the saved profile name.");
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   async function analyse() {
     if (!image) return;
@@ -82,13 +100,17 @@ export function ScanDialog({ onClose, onScanSaved }: ScanDialogProps) {
           className="reference-id-input"
           id="scan-display-name"
           maxLength={120}
-          onChange={(event) => setDisplayName(event.target.value)}
+          onChange={(event) => {
+            displayNameEdited.current = true;
+            setDisplayName(event.target.value);
+          }}
           placeholder="Enter your name"
           required
           type="text"
           value={displayName}
         />
         <small className="reference-id-help">Saved with your scan so the dashboard can identify who submitted it.</small>
+        {profileLoadError && <small className="report-error" role="status">{profileLoadError}</small>}
         <label className="field-label" htmlFor="panel">Panel being captured</label>
         <select id="panel" value={panel} onChange={(event) => setPanel(event.target.value)}>
           <option>Front panel</option>

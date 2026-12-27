@@ -1,9 +1,10 @@
-import { useRef, useState, type ChangeEvent } from "react";
+import { useEffect, useRef, useState, type ChangeEvent } from "react";
 import { Icon } from "./Icon";
 import { AnalysisReportDetails } from "./ReportLinkCard";
 import { ReviewDecisionForm } from "./ReviewDecisionForm";
 import {
   publishSharedReport,
+  loadDisplayName,
   saveSharedReportReview,
   type AnalysisResult,
 } from "../lib/scanStore";
@@ -23,6 +24,24 @@ export function PhoneScanApp({ onDesktopView }: PhoneScanAppProps) {
   const [busy, setBusy] = useState(false);
   const [displayName, setDisplayName] = useState(() => localStorage.getItem("metricheck_display_name") ?? "");
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const displayNameEdited = useRef(false);
+  const [profileLoadError, setProfileLoadError] = useState("");
+
+  useEffect(() => {
+    let cancelled = false;
+    void loadDisplayName()
+      .then((savedName) => {
+        if (!cancelled && !displayNameEdited.current && savedName) setDisplayName(savedName);
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) {
+          setProfileLoadError(error instanceof Error ? error.message : "Could not load the saved profile name.");
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   function choosePhoto() {
     fileInputRef.current?.click();
@@ -73,8 +92,21 @@ export function PhoneScanApp({ onDesktopView }: PhoneScanAppProps) {
       </section>
       <section className="phone-card">
         <label className="field-label" htmlFor="phone-name">Your name</label>
-        <input className="phone-name-input" id="phone-name" onChange={(event) => setDisplayName(event.target.value)} placeholder="Enter your real name" value={displayName} />
+        <input
+          autoComplete="name"
+          className="phone-name-input"
+          id="phone-name"
+          maxLength={120}
+          onChange={(event) => {
+            displayNameEdited.current = true;
+            setDisplayName(event.target.value);
+          }}
+          placeholder="Enter your real name"
+          required
+          value={displayName}
+        />
         <small className="phone-field-help">Saved with your scan record so reports have a clear owner.</small>
+        {profileLoadError && <small className="report-error" role="status">{profileLoadError}</small>}
         <label className="field-label" htmlFor="phone-panel">What are you capturing?</label>
         <select id="phone-panel" value={panel} onChange={(event) => setPanel(event.target.value)}>
           <option>Front panel</option>
