@@ -281,7 +281,7 @@ Use two terminal windows from the repository root.
 
 1. Create `frontend/.env.local` from `frontend/.env.example`. Set
    `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` to the Supabase project
-   URL and browser-safe publishable/anon key, and set
+   URL root (do not append `/rest/v1`) and browser-safe publishable/anon key, and set
    `VITE_API_BASE_URL=http://127.0.0.1:8000`. Never use a service-role key.
 2. In Supabase, enable anonymous sign-ins and run
    [`supabase/schema.sql`](supabase/schema.sql) in the SQL Editor. This creates
@@ -472,6 +472,7 @@ produce a legal compliance verdict.
 
 | Date | Change | Reason | Files | Verification |
 | --- | --- | --- | --- | --- |
+| 2026-12-27 | Fixed Supabase client initialization when the project URL is mistakenly entered with `/rest/v1`; replaced real project values in the env example with placeholders and clarified URL setup. | Resolve anonymous sign-in URL errors without exposing project-specific configuration in the template. | `frontend/src/lib/supabase.ts`, `frontend/.env.example`, `frontend/README.md`, `README.md` | Frontend production build and URL normalization checks passed. |
 | 2026-12-27 | Expanded the root README with an implementation-accurate feature inventory, security/data boundaries, local setup and demo steps, and a mandatory documentation workflow. | Make project capabilities, current limitations, and future documentation expectations clear to contributors and reviewers. | `README.md` | Documentation reviewed against frontend, backend, Supabase schema, and deployment configuration; no build required. |
 | 2026-12-27 | Replaced Firebase client persistence with Supabase anonymous auth, private Storage, owner-scoped Postgres records, and report-code lookup. | Remove the app's dependency on Firebase while keeping image analysis on the Render API. | `frontend/src/lib/scanStore.ts`, `frontend/src/lib/supabase.ts`, `frontend/.env.example`, `supabase/schema.sql`, `frontend/README.md` | Frontend production build passed; run the SQL setup in Supabase before live testing. |
 | 2026-12-27 | Added Netlify and Render deployment configuration, deploy instructions, and environment-based API CORS origins. | Allow the frontend and API to be deployed separately without hard-coded production domains. | `netlify.toml`, `render.yaml`, `backend/app/main.py`, `README.md` | Frontend production build and backend CORS configuration checks passed. |

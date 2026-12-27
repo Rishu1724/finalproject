@@ -47,7 +47,9 @@ renders the latest session and evidence-stage counts in real time.
 1. Create a Supabase project and copy its **Project URL** and **publishable
    key** (or legacy `anon` key) into `VITE_SUPABASE_URL` and
    `VITE_SUPABASE_ANON_KEY`. These are browser-safe keys; never use the
-   service-role key in frontend configuration.
+   service-role key in frontend configuration. `VITE_SUPABASE_URL` must be
+   the project URL root, such as `https://your-project.supabase.co`, without
+   `/rest/v1` or other API paths.
 2. In **Authentication → Sign-in / Providers**, enable anonymous sign-ins.
 3. Run [`../supabase/schema.sql`](../supabase/schema.sql) in the Supabase SQL
    Editor. It creates the private `scan-images` bucket, owner-scoped RLS
@@ -56,6 +58,9 @@ renders the latest session and evidence-stage counts in real time.
 4. Set the two `VITE_SUPABASE_*` values and `VITE_API_BASE_URL` in Netlify,
    then trigger a new frontend deploy.
 5. Keep `CORS_ALLOWED_ORIGINS` on Render set to the exact Netlify site origin.
+   If the Supabase URL was previously entered with `/rest/v1`, correct the
+   Netlify variable to the project URL root and redeploy; the client also
+   strips a trailing `/rest/v1` for this common configuration mistake.
 
 Images are uploaded directly to the private Supabase bucket under the
 authenticated user's ID. The browser requests short-lived signed URLs only
