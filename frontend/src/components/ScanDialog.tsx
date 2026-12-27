@@ -9,6 +9,9 @@ export interface ScanDialogProps {
 }
 
 export function ScanDialog({ onClose, onScanSaved }: ScanDialogProps) {
+  const [displayName, setDisplayName] = useState(
+    () => window.localStorage.getItem("metricheck_display_name") ?? "",
+  );
   const [panel, setPanel] = useState("Front panel");
   const [productReferenceId, setProductReferenceId] = useState("");
   const [image, setImage] = useState<File | null>(null);
@@ -18,6 +21,12 @@ export function ScanDialog({ onClose, onScanSaved }: ScanDialogProps) {
 
   async function analyse() {
     if (!image) return;
+    const normalizedDisplayName = displayName.trim();
+    if (normalizedDisplayName.length < 2) {
+      setStatus("Enter your name before uploading a scan.");
+      return;
+    }
+    window.localStorage.setItem("metricheck_display_name", normalizedDisplayName);
     setIsSubmitting(true);
     setStatus("Uploading evidence...");
     try {
@@ -67,6 +76,19 @@ export function ScanDialog({ onClose, onScanSaved }: ScanDialogProps) {
         <div className="dialog-kicker"><Icon name="camera" size={14} /> PHONE SCAN / INDIA</div>
         <h2 id="scan-title">Start a new product scan</h2>
         <p className="dialog-copy">Capture each label panel clearly. MetriCheck checks evidence quality before it applies approved government rules.</p>
+        <label className="field-label reference-id-label" htmlFor="scan-display-name">Your name (required)</label>
+        <input
+          autoComplete="name"
+          className="reference-id-input"
+          id="scan-display-name"
+          maxLength={120}
+          onChange={(event) => setDisplayName(event.target.value)}
+          placeholder="Enter your name"
+          required
+          type="text"
+          value={displayName}
+        />
+        <small className="reference-id-help">Saved with your scan so the dashboard can identify who submitted it.</small>
         <label className="field-label" htmlFor="panel">Panel being captured</label>
         <select id="panel" value={panel} onChange={(event) => setPanel(event.target.value)}>
           <option>Front panel</option>
